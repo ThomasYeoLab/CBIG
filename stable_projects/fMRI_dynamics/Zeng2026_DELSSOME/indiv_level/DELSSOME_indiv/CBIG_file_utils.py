@@ -18,11 +18,12 @@ The expected directory structure is:
 
     DATA_DIR/<ds>/FC/<atlas>/<sub_id>_bld00{0..6}.csv
     DATA_DIR/<ds>/FCD_cdf/<atlas>/<sub_id>_bld00{0..6}.csv
-    DATA_DIR/HCP-YA/pFIC_input/<atlas>/{SC_train_group_dl_ds, myelin, rsfc_gradient}.csv
     DATA_DIR/<ds>/demogr/demogr.csv
 
-Override ``DELSSOME_DATA_DIR`` / ``DELSSOME_LOG_DIR`` / ``DELSSOME_CONFIG_DIR``
-environment variables to point at your own data location.
+    GROUP_MAP_DIR/<atlas>/{SC, myelin, rsfc_gradient}.csv
+
+Override ``DELSSOME_DATA_DIR`` / ``DELSSOME_LOG_DIR`` / ``DELSSOME_CONFIG_DIR`` /
+``DELSSOME_GROUP_MAP_DIR`` environment variables to point at your own data location.
 """
 
 import configparser
@@ -36,7 +37,7 @@ from DELSSOME_indiv.CBIG_constants import (
     DATA_DIR,
     LOG_DIR,
     DEFAULT_DTYPE,
-    HCPYA_pFIC_INPUT,
+    GROUP_MAP_DIR,
     PREV_PHASE,
 )
 from DELSSOME_indiv.CBIG_FC_FCD_utils import fisher_average
@@ -47,18 +48,6 @@ from DELSSOME_indiv.CBIG_FC_FCD_utils import fisher_average
 # ========================================================================== #
 def get_target_dir(ds_name, target):
     path = os.path.join(LOG_DIR, ds_name, target)
-    os.makedirs(path, exist_ok=True)
-    return path
-
-
-def get_phase_dir(ds_name, target, phase):
-    path = os.path.join(get_target_dir(ds_name, target), phase)
-    os.makedirs(path, exist_ok=True)
-    return path
-
-
-def get_trial_dir(ds_name, target, phase, trial_idx):
-    path = os.path.join(get_phase_dir(ds_name, target, phase), f"trial{trial_idx}")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -93,7 +82,7 @@ def get_agg_seeds_range(agg_seeds_num, agg_seed_idx):
     """Map an aggregated-seed index to its underlying seed range + label.
 
     Useful when validation/test merge ``agg_seeds_num`` consecutive training
-    seeds into one parameter pool (paper Section 2.3).
+    seeds into one parameter pool.
     """
     agg_seeds_num = int(agg_seeds_num)
     agg_seed_idx = int(agg_seed_idx)
@@ -300,11 +289,11 @@ def get_myelin(ds_name, group_or_sub_id, group_type, atlas="DK68",
                dtype=DEFAULT_DTYPE, path=None):
     """Load the regional myelin profile.
 
-    All datasets in the paper share the HCP-YA group myelin map, so ``ds_name``
-    and ``group_or_sub_id`` are accepted for signature symmetry but unused when
-    ``path`` is None. Pass ``path`` to supply your own N-by-1 CSV.
+    Defaults to the group map under ``GROUP_MAP_DIR``, shared by every participant, so
+    ``ds_name`` and ``group_or_sub_id`` are accepted for signature symmetry but unused
+    when ``path`` is None. Pass ``path`` to supply your own N-by-1 CSV.
     """
-    emp_myelin_path = path or os.path.join(HCPYA_pFIC_INPUT, atlas, "myelin.csv")
+    emp_myelin_path = path or os.path.join(GROUP_MAP_DIR, atlas, "myelin.csv")
     print("Loading myelin from:", emp_myelin_path)
     return load_matrix_csv(emp_myelin_path, dtype=dtype, what="myelin CSV")
 
@@ -313,10 +302,10 @@ def get_rsfc_gradient(ds_name, group_or_sub_id, group_type, atlas="DK68",
                       dtype=DEFAULT_DTYPE, path=None):
     """Load the regional RSFC-gradient profile.
 
-    Defaults to the HCP-YA group map shared by every dataset in the paper; pass
-    ``path`` to supply your own N-by-1 CSV.
+    Defaults to the group map under ``GROUP_MAP_DIR``, shared by every participant;
+    pass ``path`` to supply your own N-by-1 CSV.
     """
-    emp_path = path or os.path.join(HCPYA_pFIC_INPUT, atlas, "rsfc_gradient.csv")
+    emp_path = path or os.path.join(GROUP_MAP_DIR, atlas, "rsfc_gradient.csv")
     print("Loading rsfc gradient from:", emp_path)
     return load_matrix_csv(emp_path, dtype=dtype, what="RSFC-gradient CSV")
 
@@ -325,12 +314,10 @@ def get_sc_mat(ds_name, group_or_sub_id, group_type=None, atlas="DK68",
                dtype=DEFAULT_DTYPE, path=None):
     """Load the structural-connectivity matrix.
 
-    The paper uses the HCP-YA training-set group SC matrix for every subject,
-    since per-subject SC was not available across all 14 datasets. To use your
-    own (group or per-subject) SC, pass ``path`` — no source edit needed.
+    Defaults to the group SC under ``GROUP_MAP_DIR``, used for every participant. To
+    use your own (group or per-subject) SC, pass ``path`` — no source edit needed.
     """
-    emp_sc_mat_path = path or os.path.join(HCPYA_pFIC_INPUT, atlas,
-                                           "SC_train_group_dl_ds.csv")
+    emp_sc_mat_path = path or os.path.join(GROUP_MAP_DIR, atlas, "SC.csv")
     print("Loading SC from:", emp_sc_mat_path)
     return load_matrix_csv(emp_sc_mat_path, dtype=dtype, what="SC CSV")
 
@@ -415,15 +402,7 @@ def get_emp_fcd_cdf(ds_name, group_or_sub_id, group_type, atlas="DK68",
 
 
 def get_dl_stats(stats):
-    """Pre-compute the DL-friendly vectorised versions of SC/FC and the FCD pdf.
-
-    Used by the DELSSOME cost predictor at training time and inside DELSSOME
-    CMA-ES (apply phase) at inference time.
-    """
-    N = stats["sc_mat"].shape[0]
-    upper_trig_mask = torch.triu(torch.ones(N, N, dtype=torch.bool), 1)
-    sc_dl = stats["sc_mat"][upper_trig_mask]   # [N*(N-1)/2]
-    fc_dl = stats["emp_fc"][upper_trig_mask]   # [N*(N-1)/2]
+    """Add the empirical FCD-PDF used in predictor training and scoring."""
     # FCD-PDF is approximated from the CDF: scale by 100 (paper convention).
     fcd_dl = torch.diff(
         stats["emp_fcd_cdf"].squeeze() * 100,
@@ -431,8 +410,6 @@ def get_dl_stats(stats):
         prepend=torch.as_tensor([0]),
     )
     assert fcd_dl.ndim == 1
-    stats["sc_dl"] = sc_dl
-    stats["fc_dl"] = fc_dl
     stats["fcd_dl"] = fcd_dl
     return stats
 
@@ -454,11 +431,11 @@ def build_stats_from_paths(fc_path, fcd_cdf_path, sc_path=None,
       * ``sc_euler`` — SC scaled by ``0.02 / max(SC)`` (used inside Euler integration).
       * ``emp_fc``, ``emp_fcd_cdf`` — empirical FC and FCD CDF.
       * Optional: ``myelin``, ``rsfc_gradient`` (parameterisation regressors).
-      * Optional: ``sc_dl``, ``fc_dl``, ``fcd_dl`` (DL-friendly vectorised form).
+      * Optional: ``fcd_dl`` (empirical FCD-PDF).
 
     ``sc_path`` / ``myelin_path`` / ``gradient_path`` may be None, in which case
-    the bundled HCP-YA group maps under ``HCPYA_pFIC_INPUT`` are used — the same
-    behaviour as the paper. :func:`get_stats` resolves paths by the on-disk
+    the group maps under ``GROUP_MAP_DIR`` are used (by default the bundled HCP-YA
+    maps, as in the paper). :func:`get_stats` resolves paths by the on-disk
     naming convention and then delegates here, so both entry points produce
     byte-identical dicts.
     """
@@ -643,19 +620,3 @@ def get_config(ds_name, atlas, group_or_sub_id=None, group_type=None,
         return config
     return apply_timing_to_config(config, row["TR"].values[0],
                                   row["scan_length"].values[0])
-
-
-# ========================================================================== #
-# Misc
-# ========================================================================== #
-def load_best_params(ds_name, target, phase, trial_idx, seed_idx,
-                     group_or_sub_id=None, agg_seeds_num=None):
-    """Load ``best_from_<phase>.pth`` if it exists, else ``None``."""
-    curr_phase_save_dir = get_curr_phase_save_dir(
-        ds_name, target, phase, trial_idx, seed_idx,
-        group_or_sub_id, agg_seeds_num,
-    )
-    best_params_file_path = get_best_params_file_path(phase, curr_phase_save_dir)
-    if not os.path.exists(best_params_file_path):
-        return None
-    return torch.load(best_params_file_path, map_location="cpu")

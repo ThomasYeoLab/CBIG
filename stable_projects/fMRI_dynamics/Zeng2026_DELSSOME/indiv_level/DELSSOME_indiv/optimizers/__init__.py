@@ -12,8 +12,6 @@ from DELSSOME_indiv.optimizers.CBIG_cmaes import (
     ModelValidator,
     ModelTester,
     train_helper,
-    select_best_parameter_from_savedict,
-    csv2tensor,
 )
 
 __all__ = [
@@ -22,6 +20,4 @@ __all__ = [
     "ModelValidator",
     "ModelTester",
     "train_helper",
-    "select_best_parameter_from_savedict",
-    "csv2tensor",
 ]

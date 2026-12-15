@@ -76,11 +76,64 @@ def convert_mat_to_tensor(input_dir, file_name, mat_key):
     return file_content
 
 
+def resolve_device(GPU_index):
+    """Map the --GPU_index command line argument to the torch device to run on.
+
+    Args:
+        GPU_index (int): -1 (the default) to run on CPU, n >= 0 to run on cuda:n.
+
+    Returns:
+        torch.device: cuda:n when a GPU was asked for and is visible, cpu otherwise.
+    """
+    if GPU_index is None or GPU_index < 0:
+        return torch.device('cpu')
+    if not torch.cuda.is_available():
+        print(f'--GPU_index {GPU_index} was requested but no GPU is visible to torch. Running on CPU.')
+        return torch.device('cpu')
+    if GPU_index >= torch.cuda.device_count():
+        raise Exception(f'--GPU_index {GPU_index} was requested but torch only sees '
+                        f'{torch.cuda.device_count()} GPU(s).')
+    return torch.device(f'cuda:{GPU_index}')
+
+
 def set_torch_default(GPU_index):
-    """Set default float dtype to float64 and print the active CUDA device (if available)."""
-    if torch.cuda.is_available():
-        print('CUDA Device: ', torch.cuda.get_device_name())
+    """Set the default float dtype to float64 and resolve the device to run on.
+
+    Args:
+        GPU_index (int): -1 (the default) to run on CPU, n >= 0 to run on cuda:n.
+
+    Returns:
+        torch.device: the device every tensor of this run lives on.
+    """
     torch.set_default_dtype(torch.float64)
+    device = resolve_device(GPU_index)
+    if device.type == 'cuda':
+        print(f'Running on {device}: {torch.cuda.get_device_name(device)}')
+    else:
+        print('Running on CPU.')
+    return device
+
+
+def move_to_cpu(obj):
+    """Return a copy of obj with every tensor moved to CPU.
+
+    Results are saved through this so a .pth written by a GPU run still loads on a
+    machine without a GPU, and can be compared against the CPU reference outputs.
+    Tensors already on CPU are returned as they are, so CPU runs are unaffected.
+
+    Args:
+        obj: a tensor, or a dict / list / tuple that may contain tensors.
+
+    Returns:
+        the same structure, with CPU tensors.
+    """
+    if torch.is_tensor(obj):
+        return obj.cpu()
+    if isinstance(obj, dict):
+        return {key: move_to_cpu(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(move_to_cpu(value) for value in obj)
+    return obj
 
 
 def CBIG_corr(s_series, t_series=None):
@@ -216,7 +269,7 @@ def FC_calculate(bold):
     """
     N = bold.shape[0]
     M = bold.shape[1]
-    fc_mat = torch.zeros((M, N, N))
+    fc_mat = torch.zeros((M, N, N), device=bold.device)
     for i in range(M):
         fc_mat[i] = torch.corrcoef(bold[:, i, :])
     return fc_mat
@@ -235,7 +288,7 @@ def FC_correlation_n_L1_cost(fc_sim, fc_emp):
     N = fc_sim.shape[1]
 
     # Extract the upper triangular part
-    mask = torch.ones(N, N, dtype=torch.bool)
+    mask = torch.ones(N, N, dtype=torch.bool, device=fc_sim.device)
     mask = torch.triu(mask, 1)
     vec_emp = fc_emp[mask]
     vec_emp = vec_emp.unsqueeze(0).expand(M, -1)  # [M, len]
@@ -244,7 +297,7 @@ def FC_correlation_n_L1_cost(fc_sim, fc_emp):
     # L1 version 1: abs(mean)
     L1_cost = torch.abs(torch.mean(vec_emp, dim=1) - torch.mean(vec_sim, dim=1))
 
-    vec_3d = torch.zeros(M, 2, vec_emp.shape[1])
+    vec_3d = torch.zeros(M, 2, vec_emp.shape[1], device=fc_sim.device)
     vec_3d[:, 0, :] = vec_sim
     vec_3d[:, 1, :] = vec_emp
 
@@ -289,23 +342,23 @@ def FCD_calculate(bold, window_size=83, bins=10000):
         raise Exception("The length of bold signal is shorter than the window size!")
 
     # Compute sliding window FC
-    fc_list = torch.zeros(M, window_num, N, N)
+    fc_list = torch.zeros(M, window_num, N, N, device=bold.device)
     for t in range(0, window_num):
         bold_single = bold[:, :, t:t + window_size]
         fc_list[:, t, :, :] = FC_calculate(bold_single)
 
     # Compute pairwise correlation between FCs
-    fcd_mat = torch.zeros(M, window_num, window_num)
-    fc_mask = torch.ones(N, N, dtype=torch.bool)
+    fcd_mat = torch.zeros(M, window_num, window_num, device=bold.device)
+    fc_mask = torch.ones(N, N, dtype=torch.bool, device=bold.device)
     fc_mask = torch.triu(fc_mask, 1)
     for m in range(M):
         fcd_mat[m] = torch.corrcoef(fc_list[m, :, fc_mask])
 
     # Calculate the FCD histogram
-    fcd_mask = torch.ones(window_num, window_num, dtype=torch.bool)
+    fcd_mask = torch.ones(window_num, window_num, dtype=torch.bool, device=bold.device)
     fcd_mask = torch.triu(fcd_mask, 1)
     fcd_vec = fcd_mat[:, fcd_mask]
-    fcd_hist = torch.ones(bins, M)
+    fcd_hist = torch.ones(bins, M, device=bold.device)
     for hist_i in range(M):
         fcd_hist[:, hist_i] = torch.histc(fcd_vec[hist_i], bins=bins, min=-1., max=1.)
 

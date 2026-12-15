@@ -6,6 +6,7 @@ https://github.com/ThomasYeoLab/CBIG/blob/master/LICENSE.md
 import numpy as np
 import torch
 from models.CBIG_DELSSOME_pFIC import MfmModel
+from utils.CBIG_DELSSOME_pFIC_utils import move_to_cpu
 
 
 def get_EI_ratio(config, save_path, parameter, sc_euler, seed=None):
@@ -17,6 +18,9 @@ def get_EI_ratio(config, save_path, parameter, sc_euler, seed=None):
         param_dup (int): duplication times of parameter. The E/I ratio will be averaged across duplications
         sc_euler (tensor): structural connectivity matrix normalized to max = 0.02
         seed (int, optional): random seed for replication. Defaults to None.
+
+    The device follows the parameter tensor: pass parameters already on cuda:n and the
+    whole simulation runs there.
     """
     # Set MFM hyper-parameters
     system_parameters = config['system']
@@ -64,7 +68,7 @@ def get_EI_ratio(config, save_path, parameter, sc_euler, seed=None):
         'seed': seed,
         'time_series': bold_signal,
     }
-    torch.save(save_dict, save_path)
+    torch.save(move_to_cpu(save_dict), save_path)
     print("Successfully saved EI ratio.")
     print("-- E/I ratio Estimation Done. --")
     return 0

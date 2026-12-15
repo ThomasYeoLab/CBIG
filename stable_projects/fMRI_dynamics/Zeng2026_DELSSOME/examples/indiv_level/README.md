@@ -10,10 +10,7 @@ bash examples/indiv_level/CBIG_DELSSOME_indiv_EI_example.sh       # FC + FCD CDF
 bash examples/indiv_level/CBIG_DELSSOME_indiv_gamlss_example.sh   # cohort of E/I ratios -> lifespan curve
 ```
 
-> The bundled data is **synthetic** — random matrices with the right shapes, generated from a fixed
-> seed (see [../../README.md](../../README.md), "Example data provenance"). The E/I values these
-> demos print are therefore meaningless as neuroscience. They demonstrate the mechanics and detect
-> regressions. Real numbers need real FC and FCD CDFs.
+> The bundled data is **synthetic** — random matrices with the right shapes, generated from a fixed seed (see [../../README.md](../../README.md), "Example data provenance"). The E/I values these demos print are therefore meaningless as neuroscience. They demonstrate the mechanics and detect regressions. Real numbers need real FC and FCD CDFs.
 
 ---
 
@@ -36,14 +33,9 @@ python -m scripts.CBIG_DELSSOME_indiv_estimate_EI \
     --out-dir     output/euler/sub-000
 ```
 
-then assembles the results into a GAMLSS input table with
-`CBIG_DELSSOME_indiv_collect_EI.py`, and — if the pretrained individual-level predictor is
-present at `../../pretrained_models/indiv_level/pFIC_DK68_predictor.ckpt` — repeats the first subject
-with `--delssome-ckpt` to show the accelerated variant. Without that file the demo still runs;
-pure Euler needs no predictor.
+then assembles the results into a GAMLSS input table with `CBIG_DELSSOME_indiv_collect_EI.py`, and — if the pretrained individual-level predictor is present at `../../pretrained_models/indiv_level/pFIC_DK68_predictor.ckpt` — repeats the first subject with `--delssome-ckpt` to show the accelerated variant. Without that file the demo still runs; pure Euler needs no predictor.
 
-**Inputs**: `input/` (four subjects, though the demo uses two by default).
-**Outputs**:
+**Inputs**: `input/` (four subjects, though the demo uses two by default). **Outputs**:
 
 | File | Contents |
 | --- | --- |
@@ -54,53 +46,37 @@ pure Euler needs no predictor.
 | `output/euler/gamlss_input_from_demo.csv` | the collected table, in the format the GAMLSS step wants |
 | `output/delssome/<sub_id>/` | same files from the DELSSOME-accelerated run, when a predictor is available |
 
-**Check**: `CBIG_DELSSOME_indiv_check_EI_example_results.py`, tolerance 1e-6 on the summed absolute
-difference against `reference_output/` — effectively bit-exact, since CMA-ES is seeded.
+**Check**: `CBIG_DELSSOME_indiv_check_EI_example_results.py`, tolerance 1e-6 on the summed absolute difference against `reference_output/` — effectively bit-exact, since CMA-ES is seeded.
 
 **Overridable**: `SUB_IDS`, `NUM_EPOCHS`, `SEED`, `TR`, `SCAN_LENGTH`, `DELSSOME_CKPT`, `SKIP_CHECK`.
 
 ### Why the demo is fast, and what that costs
 
-`config/example_indiv_pFIC.ini` shrinks the simulation so the demo finishes in minutes rather than
-about an hour: 60 s of simulated BOLD instead of 864 s, a 10-frame FCD window instead of 83, a 6 s
-burn-in instead of 72, and — the big one — `dt_test = 0.006` instead of `0.0005`, which is 12×
-coarser. A real analysis should drop `--config` entirely and use the released defaults in
-`indiv_level/configs/model/pfic/DK68/indiv/config_HCP-YA.ini`. This is also why the demo's E/I
-values should not be compared with published numbers.
+`config/example_indiv_pFIC.ini` shrinks the simulation so the demo finishes in minutes rather than about an hour: 60 s of simulated BOLD instead of 864 s, a 10-frame FCD window instead of 83, a 6 s burn-in instead of 72, and — the big one — `dt_test = 0.006` instead of `0.0005`, which is 12× coarser. A real analysis should drop `--config` entirely and use the released defaults in `indiv_level/configs/model/pfic/DK68/indiv/config_HCP-YA.ini`. This is also why the demo's E/I values should not be compared with published numbers.
+
+### What three epochs cannot show
+
+The demo runs 3 epochs; `CBIG_DELSSOME_indiv_estimate_EI.py` defaults to 100, so the demo barely searches. The first 100 candidate parameter sets come from `--seed` alone, so they are the same for every subject, and after 3 epochs the chosen parameters are usually still one of these starting candidates. Each subject picks the candidate that best fits its own FC and FCD, so the two subjects normally get different results. They can, however, pick the same candidate — for example on a GPU, whose random numbers differ from the reference machine's. Their `EI_ratio.csv` and `best_parameters.csv` are then identical, and only `fit_quality.csv` differs.
+
+This is expected, not a bug: each subject is still fitted to its own data. Do not interpret differences, or the lack of them, between the demo subjects. Raise `NUM_EPOCHS` to see the subjects separate; with the default 100 epochs each fit is driven by the subject's own data.
 
 ---
 
 ## 2. `CBIG_DELSSOME_indiv_gamlss_example.sh` — normative lifespan trajectory
 
-Fits a Generalized Additive Model for Location, Scale and Shape to a bundled **600-subject
-synthetic** lifespan E/I table, then applies the fitted model to a second synthetic cohort to
-demonstrate the site-harmonisation workflow.
+Fits a Generalized Additive Model for Location, Scale and Shape to a bundled **600-subject synthetic** lifespan E/I table, then applies the fitted model to a second synthetic cohort to demonstrate the site-harmonisation workflow.
 
-It deliberately does **not** consume the output of demo 1: two subjects cannot support a normative
-model. `input/gamlss_input.csv` shows the exact format that
-`CBIG_DELSSOME_indiv_collect_EI.py` produces for your own cohort, so the two demos join up as soon
-as you have a few hundred subjects.
+It deliberately does **not** consume the output of demo 1: two subjects cannot support a normative model. `input/gamlss_input.csv` shows the exact format that `CBIG_DELSSOME_indiv_collect_EI.py` produces for your own cohort, so the two demos join up as soon as you have a few hundred subjects.
 
-Default config is `indiv_level/GAMLSS/configs/SHASHo2_bs_df4.json` — the paper's choice: the SHASHo2
-(sinh–arcsinh, original type 2) distribution, cubic B-spline with df=4 on µ and df=3 on σ, sex as a
-fixed effect, site/scanner as a random effect (which doubles as harmonisation).
+Default config is `indiv_level/GAMLSS/configs/SHASHo2_bs_df4.json` — the paper's choice: the SHASHo2 (sinh–arcsinh, original type 2) distribution, cubic B-spline with df=4 on µ and df=3 on σ, sex as a fixed effect, site/scanner as a random effect (which doubles as harmonisation).
 
-**Outputs**: `output/gamlss/<config>/` (fitted model, centiles, summary) and
-`output/gamlss/apply_demo/` (harmonised values for the new cohort).
-**Check**: `CBIG_DELSSOME_indiv_check_gamlss_example_results.py`, tolerance 1e-4 absolute — looser
-than demo 1 because the GAMLSS convergence path depends on the BLAS and the R/gamlss build. Only
-the default config ships a reference snapshot; with any other `CONFIG_NAME` the fit still runs and
-the comparison is skipped.
-**Overridable**: `CONFIG_NAME` (any JSON under `indiv_level/GAMLSS/configs/`), `SKIP_CHECK`.
-**Skipped automatically** when `Rscript` is not on `PATH`, with a pointer to
-[../../indiv_level/GAMLSS/README.md](../../indiv_level/GAMLSS/README.md).
+**Outputs**: `output/gamlss/<config>/` (fitted model, centiles, summary) and `output/gamlss/apply_demo/` (harmonised values for the new cohort). **Check**: `CBIG_DELSSOME_indiv_check_gamlss_example_results.py`, tolerance 1e-4 absolute — looser than demo 1 because the GAMLSS convergence path depends on the BLAS and the R/gamlss build. Only the default config ships a reference snapshot; with any other `CONFIG_NAME` the fit still runs and the comparison is skipped. **Overridable**: `CONFIG_NAME` (any JSON under `indiv_level/GAMLSS/configs/`), `SKIP_CHECK`. **Skipped automatically** when `Rscript` is not on `PATH`, with a pointer to [../../indiv_level/GAMLSS/README.md](../../indiv_level/GAMLSS/README.md).
 
 ---
 
 ## 3. Bundled input format
 
-This is exactly the format your own data needs; see
-[../../indiv_level/README.md](../../indiv_level/README.md) §4 for the full specification.
+This is exactly the format your own data needs; see [../../indiv_level/README.md](../../indiv_level/README.md) §4 for the full specification.
 
 | File | Shape | Format |
 | --- | --- | --- |
@@ -123,7 +99,4 @@ bash examples/indiv_level/CBIG_DELSSOME_indiv_EI_example.sh
 
 `input/` and `reference_output/` are read-only release artefacts — do not edit them by hand.
 
-The reference comparison exists to catch regressions in the shipped configuration; it is not
-something you need to maintain for your own runs. Set `SKIP_CHECK=1` to run a demo without it,
-which is what you want once you have started changing the config — the pipeline still writes
-everything to `output/`.
+The reference comparison exists to catch regressions in the shipped configuration; it is not something you need to maintain for your own runs. Set `SKIP_CHECK=1` to run a demo without it, which is what you want once you have started changing the config — the pipeline still writes everything to `output/`.

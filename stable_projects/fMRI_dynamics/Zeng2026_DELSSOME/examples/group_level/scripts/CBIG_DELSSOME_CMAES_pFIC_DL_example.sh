@@ -2,6 +2,8 @@
 # Written by Tianchu Zeng and CBIG under MIT license: https://github.com/ThomasYeoLab/CBIG/blob/master/LICENSE.md
 
 source activate CBIG_DELSSOME
+# Stop at the first failure, so a failed run or checker makes this script exit non-zero.
+set -e
 
 example_dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 python_dir=${example_dir}/../../group_level
@@ -19,7 +21,7 @@ n_seed=1
 input_dir=${example_dir}/input
 
 # path to the folder under which all the output files will be saved
-output_dir=${example_dir}/output/dl
+output_dir=${example_dir}/output/pfic_dl
 
 # specify the total number of training epoch for parameter optimization
 num_epochs=5

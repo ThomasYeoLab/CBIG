@@ -46,10 +46,12 @@ class MfmModel:
         """
         torch.set_default_dtype(torch.float64)
 
+        # The device of the parameters is the device the whole simulation runs on.
+        self.device = parameter.device
         self.N = (parameter.shape[0] - 1) // 3  # N = 68 ROIs
         self.M = parameter.shape[1]  # num of parameter sets
         self.parameter = parameter
-        self.sc_euler = sc_euler
+        self.sc_euler = sc_euler.to(self.device)
         self.dt = dt
         self.w = parameter[0:self.N]
         self.I_0 = parameter[self.N:2 * self.N]
@@ -109,13 +111,13 @@ class MfmModel:
         t_inter = int(round(TR / dt))
 
         # Set initial values
-        z = torch.zeros(N, M)
-        f = torch.ones(N, M)
-        v_volume = torch.ones(N, M)
-        q = torch.ones(N, M)
-        bold = torch.zeros(N, M, t_len // t_inter + 1)
+        z = torch.zeros(N, M, device=self.device)
+        f = torch.ones(N, M, device=self.device)
+        v_volume = torch.ones(N, M, device=self.device)
+        q = torch.ones(N, M, device=self.device)
+        bold = torch.zeros(N, M, t_len // t_inter + 1, device=self.device)
         count_bold = 0
-        S_t = torch.ones(N, M) * 0.001
+        S_t = torch.ones(N, M, device=self.device) * 0.001
 
         bold_time_start = time.time()
         print("Start BOLD calculating...")
@@ -130,18 +132,18 @@ class MfmModel:
 
         for t1 in warm_loop:
             dS_dt = self._synaptic_dynamical_equations(S_t)
-            S_t = S_t + dS_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            S_t = S_t + dS_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
 
         if use_tqdm:
             warm_loop.close()
         print("    End warming up and start main body...")
 
-        S_t_ave = torch.zeros(N, M)
+        S_t_ave = torch.zeros(N, M, device=self.device)
 
         # Start calculating
         for t in main_loop:
             dS_dt = self._synaptic_dynamical_equations(S_t)
-            S_t = S_t + dS_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            S_t = S_t + dS_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
             # here math.sqrt(dt) is to make noise equivalent under different time interval, see notes.
             dz_dt, df_dt, dv_dt, dq_dt = self._hemodynamic_equations(S_t, z, f, v_volume, q)
             z = z + dz_dt * dt
@@ -165,7 +167,7 @@ class MfmModel:
         S_t_ave = S_t_ave / t_len
 
         # Check excitatory firing rate to filter those fMRI outside firing rate range.
-        valid_M_mask = torch.ones(M, dtype=torch.bool)
+        valid_M_mask = torch.ones(M, dtype=torch.bool, device=self.device)
         for i in range(self.M):
             if torch.isnan(bold[:, i, :]).any():
                 valid_M_mask[i] = False
@@ -240,7 +242,7 @@ class MfmModel:
         """
         N = bold.shape[0]
         M = bold.shape[1]
-        fc_mat = torch.zeros((M, N, N))
+        fc_mat = torch.zeros((M, N, N), device=bold.device)
         for i in range(M):
             fc_mat[i] = torch.corrcoef(bold[:, i, :])
         return fc_mat
@@ -259,7 +261,7 @@ class MfmModel:
         N = fc_sim.shape[1]
 
         # Extract the upper triangular part
-        mask = torch.ones(N, N, dtype=torch.bool)
+        mask = torch.ones(N, N, dtype=torch.bool, device=fc_sim.device)
         mask = torch.triu(mask, 1)
         vec_emp = fc_emp[mask]
         vec_emp = vec_emp.unsqueeze(0).expand(M, -1)  # [M, len]
@@ -268,7 +270,7 @@ class MfmModel:
         # L1 version 1: abs(mean)
         L1_cost = torch.abs(torch.mean(vec_emp, dim=1) - torch.mean(vec_sim, dim=1))
 
-        vec_3d = torch.zeros(M, 2, vec_emp.shape[1])
+        vec_3d = torch.zeros(M, 2, vec_emp.shape[1], device=fc_sim.device)
         vec_3d[:, 0, :] = vec_sim
         vec_3d[:, 1, :] = vec_emp
 
@@ -304,11 +306,6 @@ class MfmModel:
         :return: FCD matrix [M, window_num, window_num]. window_num = t_len - window_size + 1
                 FCD histogram: [bins, M]
         """
-        if torch.cuda.is_available():
-            torch.set_default_tensor_type('torch.cuda.DoubleTensor')
-        else:
-            torch.set_default_tensor_type('torch.DoubleTensor')
-
         N = bold.shape[0]
         M = bold.shape[1]
         t_len = bold.shape[2]
@@ -317,23 +314,23 @@ class MfmModel:
             raise Exception("The length of bold signal is shorter than the window size!")
 
         # Compute sliding window FC
-        fc_list = torch.zeros(M, window_num, N, N)
+        fc_list = torch.zeros(M, window_num, N, N, device=bold.device)
         for t in range(0, window_num):
             bold_single = bold[:, :, t:t + window_size]
             fc_list[:, t, :, :] = MfmModel.FC_calculate(bold_single)
 
         # Compute pairwise correlation between FCs
-        fcd_mat = torch.zeros(M, window_num, window_num)
-        fc_mask = torch.ones(N, N, dtype=torch.bool)
+        fcd_mat = torch.zeros(M, window_num, window_num, device=bold.device)
+        fc_mask = torch.ones(N, N, dtype=torch.bool, device=bold.device)
         fc_mask = torch.triu(fc_mask, 1)
         for m in range(M):
             fcd_mat[m] = torch.corrcoef(fc_list[m, :, fc_mask])
 
         # Calculate the FCD histogram
-        fcd_mask = torch.ones(window_num, window_num, dtype=torch.bool)
+        fcd_mask = torch.ones(window_num, window_num, dtype=torch.bool, device=bold.device)
         fcd_mask = torch.triu(fcd_mask, 1)
         fcd_vec = fcd_mat[:, fcd_mask]
-        fcd_hist = torch.ones(bins, M)
+        fcd_hist = torch.ones(bins, M, device=bold.device)
         for hist_i in range(M):
             fcd_hist[:, hist_i] = torch.histc(fcd_vec[hist_i], bins=bins, min=-1., max=1.)
 

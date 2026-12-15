@@ -34,11 +34,11 @@ Usage::
 
     # Euler, all three stages, one subject
     python -m scripts.CBIG_DELSSOME_indiv_cmaes \\
-        --ds-name HCP-YA --sub-id sub-000 --mode all --num-epochs 100
+        --ds-name MYSTUDY --sub-id sub-000 --mode all --num-epochs 100
 
     # DELSSOME-accelerated training, Euler validation/test
     python -m scripts.CBIG_DELSSOME_indiv_cmaes \\
-        --ds-name HCP-YA --sub-id sub-000 --mode all --num-epochs 100 \\
+        --ds-name MYSTUDY --sub-id sub-000 --mode all --num-epochs 100 \\
         --engine delssome \\
         --delssome-ckpt ../pretrained_models/indiv_level/pFIC_DK68_predictor.ckpt
 
@@ -183,7 +183,7 @@ def apply(ds_name,
         agg_seeds_num=agg_seeds_num,
     )
 
-    with_dl_stats = phase == "train"
+    with_dl_stats = phase == "train" and use_DELSSOME
     use_harmonized = group_type is not None
     if emp_stats is None:
         emp_stats = get_stats(ds_name=ds_name,
@@ -308,7 +308,8 @@ def build_parser():
     p.add_argument("--seed",
                    default=None,
                    type=int,
-                   help="RNG seed (None = sample one).")
+                   help="RNG seed (None = sample one). A retry after a failed "
+                   "search draws a new one.")
     p.add_argument("--agg-seeds-num", default=None, type=int,
                    help="Merge this many consecutive training seeds into one "
                    "parameter pool at validation/test time.")

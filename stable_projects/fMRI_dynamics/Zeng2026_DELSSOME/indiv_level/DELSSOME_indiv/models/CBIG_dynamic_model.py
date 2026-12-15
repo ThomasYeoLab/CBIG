@@ -4,15 +4,9 @@
 """
 Feedback-inhibition-control (FIC) mean-field model + Euler integration.
 
-Implements the Deco et al., 2014 model plus the hemodynamic forward model.
-Scope of this release:
-
-* Only ``pFIC`` is included (MFM-2013 and the legacy within-range classifiers
-  are not part of this release; the individual-level paper results all use
-  pFIC).
-* :meth:`pFIC.load_dl_models` no longer hard-codes cluster paths — instead
-  the checkpoint path is provided via ``emp_stats['delssome_ckpt']`` so users
-  can plug in their own trained DELSSOME model.
+Implements the pFIC model of Deco et al. (2014) and its hemodynamic forward
+model. To score candidates with DELSSOME, supply a trained predictor checkpoint
+in ``emp_stats['delssome_ckpt']``.
 """
 
 import math
@@ -199,7 +193,7 @@ class pFIC(DynamicModel):
         self.window_size = int(self.config["Dataset Parameters"]["window_size"])
 
         # Solve for fixed-point inhibitory current, then derive w_IE so that the
-        # FIC condition (Deco et al. 2014, Sec. 2.2) is satisfied identically.
+        # FIC condition (Deco et al., 2014) is satisfied identically.
         S_E_ini = 0.1641205151
         self.S_E_ave, _, ier, msg = fsolve(self._solve_S_E_ave, S_E_ini,
                                            full_output=True)
@@ -368,9 +362,8 @@ class pFIC(DynamicModel):
         """
         Load the DELSSOME cost predictor used by DELSSOME CMA-ES.
 
-        We expect ``emp_stats['delssome_ckpt']`` to point at a Lightning
-        checkpoint of :class:`MulModLossPredictorMfm`. The within-range
-        classifier is intentionally NOT used (Section 4.2 of the paper).
+        ``emp_stats['delssome_ckpt']`` is the path to a Lightning checkpoint
+        of :class:`MulModLossPredictorMfm`.
         """
         ckpt_path = emp_stats.get("delssome_ckpt", None)
         if ckpt_path is None:
@@ -384,9 +377,8 @@ class pFIC(DynamicModel):
         )
         predictor.eval()
         print("Using predictor:", predictor.__class__.__name__)
-        dl_models = {"predictor": predictor, "is_multimodal": True}
         print("Successfully loaded DELSSOME predictor.")
-        return dl_models
+        return {"predictor": predictor}
 
     @classmethod
     def sim_n_get_losses_dl(cls, dl_models, param_vectors, emp_stats,
@@ -397,50 +389,21 @@ class pFIC(DynamicModel):
         with ``total_loss``, ``corr_loss``, ``l1_loss``, ``ks_loss``, etc.
         """
         predictor = dl_models["predictor"]
-        is_multimodal = dl_models.get("is_multimodal", True)
-        classifier = dl_models.get("classifier", None)
 
         print("Simulating using deep learning models...")
         N = (param_vectors.shape[0] - 1) // 3
         with torch.no_grad():
-            # ``param_vectors`` was [3N+1, M]; the DL model expects [M, 3N+1].
-            param_vectors = param_vectors.T
-            valid_param_indices = torch.arange(0, param_vectors.shape[0], 1)
-            if classifier is not None:
-                sc_for_a_param = emp_stats["sc_dl"]
-                sc_for_all = sc_for_a_param.unsqueeze(0).expand(
-                    param_vectors.shape[0], *sc_for_a_param.shape
-                )
-                pred_nan = torch.squeeze(classifier(param_vectors, sc_for_all))
-                valid_param_indices = valid_param_indices[pred_nan > 0.5]
-            valid_parameter = param_vectors[valid_param_indices]
-
-            sc_for_a_param = emp_stats["sc_euler" if is_multimodal else "sc_dl"]
-            sc_for_valid = sc_for_a_param.unsqueeze(0).expand(
-                valid_parameter.shape[0], *sc_for_a_param.shape)
-            fc_for_a_param = emp_stats["emp_fc" if is_multimodal else "fc_dl"]
-            fc_for_valid = fc_for_a_param.unsqueeze(0).expand(
-                valid_parameter.shape[0], *fc_for_a_param.shape)
-            fcd_for_a_param = emp_stats["fcd_dl"]
-            fcd_for_valid = fcd_for_a_param.unsqueeze(0).expand(
-                valid_parameter.shape[0], *fcd_for_a_param.shape)
-
-            if is_multimodal:
-                G_valid = valid_parameter[:, 2 * N]
-                # Scale every region's SC by the candidate G value.
-                sc_for_valid = sc_for_valid * G_valid.unsqueeze(-1).unsqueeze(-1)
-                # Reshape parameter into per-ROI tokens [M, R, 3].
-                valid_parameter = torch.stack(
-                    [
-                        valid_parameter[:, :N],
-                        valid_parameter[:, N:2 * N],
-                        valid_parameter[:, 2 * N + 1:],
-                    ],
-                    dim=2,
-                )
-
-            pred_loss = predictor(valid_parameter, sc_for_valid,
-                                  fc_for_valid, fcd_for_valid)  # [M_valid, 3]
+            candidates = param_vectors.T
+            n_candidates = candidates.shape[0]
+            # Each candidate's global coupling scales its SC matrix.
+            sc = emp_stats["sc_euler"] * candidates[:, 2 * N, None, None]
+            params = torch.stack(
+                [candidates[:, :N], candidates[:, N:2 * N], candidates[:, 2 * N + 1:]],
+                dim=2,
+            )
+            fc = emp_stats["emp_fc"].expand(n_candidates, -1, -1)
+            fcd_pdf = emp_stats["fcd_dl"].expand(n_candidates, -1)
+            pred_loss = predictor(params, sc, fc, fcd_pdf)
             total_loss = torch.sum(pred_loss, dim=1)
             corr_loss = pred_loss[:, 0]
             l1_loss = pred_loss[:, 1]
@@ -448,20 +411,18 @@ class pFIC(DynamicModel):
 
             # Sort small -> large total loss.
             total_loss, idx_sorted = torch.sort(total_loss, descending=False)
-            valid_parameter = valid_parameter[idx_sorted]
-            valid_param_indices = valid_param_indices[idx_sorted]
             corr_loss = corr_loss[idx_sorted]
             l1_loss = l1_loss[idx_sorted]
             ks_loss = ks_loss[idx_sorted]
             if sort_param_vectors:
-                param_vectors = param_vectors[valid_param_indices]
+                param_vectors = param_vectors[:, idx_sorted]
             return {
                 "total_loss": total_loss,
                 "corr_loss": corr_loss,
                 "l1_loss": l1_loss,
                 "ks_loss": ks_loss,
-                "parameter": param_vectors.T,
-                "valid_param_indices": valid_param_indices,
+                "parameter": param_vectors,
+                "valid_param_indices": idx_sorted,
             }
 
     # ---------------------------------------------------------------- #
@@ -557,8 +518,7 @@ class pFIC(DynamicModel):
         S_I_ave = S_I_ave / t_len
         r_E_ave = r_E_ave / t_len
 
-        # Mark exploded / NaN'd parameter sets as invalid (the r_E firing-rate
-        # gate was removed in the final paper version — see Sec. 4.2).
+        # Exclude simulations with NaNs in firing rate or BOLD.
         valid_M_mask = torch.ones(M, dtype=torch.bool)
         for i in range(self.M):
             if torch.isnan(r_E_ave[:, i]).any() or torch.isnan(bold[:, i, :]).any():

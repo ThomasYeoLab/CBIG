@@ -24,7 +24,6 @@ from DELSSOME_indiv.models.CBIG_DELSSOME_predictor import (
     FCEmbedder,
     FCDPDFEmbedder,
     LossPredictor,
-    LossPredictorMfm,
     MulModLossPredictorMfm,
 )
 
@@ -40,6 +39,5 @@ __all__ = [
     "FCEmbedder",
     "FCDPDFEmbedder",
     "LossPredictor",
-    "LossPredictorMfm",
     "MulModLossPredictorMfm",
 ]

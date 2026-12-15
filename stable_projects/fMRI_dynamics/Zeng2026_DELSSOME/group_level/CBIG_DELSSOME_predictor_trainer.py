@@ -233,7 +233,11 @@ class PredictorTester:
 
     def __init__(self, config):
 
-        torch.set_default_tensor_type('torch.DoubleTensor')
+        # Same default as PredictorTrainer above. set_default_tensor_type('torch.DoubleTensor')
+        # was what this used to say; it has been deprecated since torch 2.1, and its extra
+        # effect -- pinning the default device to CPU -- was never needed here, since the
+        # model is moved to the GPU explicitly with .cuda() below.
+        torch.set_default_dtype(torch.float64)
         if torch.cuda.is_available():
             self.device = 'cuda'
         else:
@@ -259,8 +263,10 @@ class PredictorTester:
         self.record_save_dir = os.path.join(model_save_dir, 'predictor_record')
         os.makedirs(self.record_save_dir, exist_ok=True)
         self.record_path = os.path.join(self.record_save_dir, 'predictor_record.pth')
-        # Save figure path
-        self.figure_save_dir = os.path.join(self.record_save_dir, 'figures')
+        # Per-test-group predicted-vs-ground costs, written only when asked for. They are
+        # an input to plot_loss_figure_one_set(), not a result any check reads, so a plain
+        # run does not pay the ~6 MB per predictor they cost.
+        self.test_predictions_path = os.path.join(self.record_save_dir, 'test_predictions.pth')
 
         predictor_model_config = config['predictor model']
         n_regions = int(predictor_model_config['n_regions'])
@@ -277,24 +283,24 @@ class PredictorTester:
 
         print("DELSSOME FC+FCD cost predictor tester has been successfully initialized.")
 
-    def test(self, need_boxplot=False, need_loss_figure=False):
+    def test(self, need_boxplot=False, save_test_predictions=False):
         """The main function for testing the DELSSOME predictor.
 
         Args:
-            need_boxplot (bool, optional): Whether to plot the boxplot. Defaults to False.
-            need_loss_figure (bool, optional): Whether to plot the loss figure. Defaults to False.
+            need_boxplot (bool, optional): Whether to plot the per-test-group MSE boxplot,
+                as .svg beside predictor_record.pth. Defaults to False.
+            save_test_predictions (bool, optional): Whether to also write
+                test_predictions.pth, the raw predicted and ground-truth costs of every
+                test group. Defaults to False; predictor_record.pth carries the summary
+                statistics either way.
 
         Return 0 if no error occurs.
 
         """
 
         self.need_boxplot = need_boxplot
-        self.need_loss_figure = need_loss_figure
+        self.save_test_predictions = save_test_predictions
 
-        if need_boxplot or need_loss_figure:
-            if not os.path.exists(self.figure_save_dir):
-                os.mkdir(self.figure_save_dir)
-            print(f"The figures will be saved to {self.figure_save_dir}.")
         self._test_by_set()
         return 0
 
@@ -304,6 +310,8 @@ class PredictorTester:
             self.mse_mean = torch.zeros(self.n_test_group, 3)
             self.mse_std = torch.zeros(self.n_test_group, 3)
             self.corr_pred_ground = torch.zeros(self.n_test_group, 3)
+            self.pred_loss_sets = []
+            self.ground_loss_sets = []
             for group_nbr in range(self.n_test_group):
                 print(f"Set [{group_nbr + 1}/{self.n_test_group}]")
                 self._test_one_set(group_nbr)
@@ -316,6 +324,7 @@ class PredictorTester:
                 'mse_std': self.mse_std,
                 'corr_pred_ground': self.corr_pred_ground
             }, self.record_path)
+            self._save_test_predictions()
 
             mean_mse_mean = torch.mean(self.mse_mean, dim=0)
             mean_mse_std = torch.mean(self.mse_std, dim=0)
@@ -372,14 +381,27 @@ class PredictorTester:
                 plt.ylabel('MSE loss')
                 figure_title = f'boxplot_set{group_nbr}'
                 plt.title(figure_title)
-                plt.savefig(os.path.join(self.figure_save_dir, f'{figure_title}.svg'))
+                plt.savefig(os.path.join(self.record_save_dir, f'{figure_title}.svg'))
                 plt.close()
-            if self.need_loss_figure:
-                # save the pred_loss and ground_loss first
-                torch.save({
-                    'pred_loss': pred_loss,
-                    'ground_loss': ground_loss
-                }, os.path.join(self.figure_save_dir, f'loss_set{group_nbr}.pth'))
+            if self.save_test_predictions:
+                self.pred_loss_sets.append(pred_loss.clone())
+                self.ground_loss_sets.append(ground_loss.clone())
+
+    def _save_test_predictions(self):
+        """Write every test group's predicted and ground-truth costs to one file.
+
+        Stacked to [n_test_group, n_param, 3], so group i of the tables in
+        predictor_record.pth indexes the same group here. Does nothing unless
+        test(save_test_predictions=True) asked for it.
+        """
+        if not self.save_test_predictions:
+            return 0
+        torch.save({
+            'pred_loss': torch.stack(self.pred_loss_sets),
+            'ground_loss': torch.stack(self.ground_loss_sets)
+        }, self.test_predictions_path)
+        print(f"Test predictions path: {self.test_predictions_path}")
+        return 0
 
     def plot_loss_figure_one_set(self, pred_loss, ground_loss, set_nbr):
         figure_name = ['corr_loss', 'l1_loss', 'ks_loss']
@@ -401,7 +423,7 @@ class PredictorTester:
             plt.ylabel("Ground loss")
             figure_title = f'{figure_name[i]}_set{set_nbr}'
             plt.title(f'{figure_title}, r={r.item():.4f}')
-            plt.savefig(os.path.join(self.figure_save_dir, f'{figure_title}.svg'))
+            plt.savefig(os.path.join(self.record_save_dir, f'{figure_title}.svg'))
             plt.close()
         return 0
 
@@ -417,13 +439,13 @@ def train_main(config_path, seed=None):
     return 0
 
 
-def test_main(config_path):
+def test_main(config_path, save_test_predictions=False):
     # Read config file
     config = configparser.ConfigParser()
     config.read(config_path)
 
     tester = PredictorTester(config)
-    tester.test(need_boxplot=False, need_loss_figure=True)
+    tester.test(need_boxplot=False, save_test_predictions=save_test_predictions)
 
     return 0
 
@@ -435,6 +457,11 @@ if __name__ == "__main__":
                         default='../examples/config/example_predictor_train.ini',
                         help='The path to config file')
     parser.add_argument('--seed', type=int, default=None, help='The random seed for training')
+    parser.add_argument('--save_test_predictions',
+                        action='store_true',
+                        help='Also write predictor_record/test_predictions.pth, the raw predicted and '
+                        'ground-truth costs of every test group. Off by default -- the summary '
+                        'statistics in predictor_record.pth are what the checks read.')
     args = parser.parse_args()
     train_main(args.config_path, seed=args.seed)
-    test_main(args.config_path)
+    test_main(args.config_path, save_test_predictions=args.save_test_predictions)

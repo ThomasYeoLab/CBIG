@@ -17,12 +17,9 @@ from DELSSOME_indiv.datasets.CBIG_dl_dataset import (
     n_sample_per_phase_to_file_name,
     ParamDataset,
     DataModule,
-    PredictorDataset,
     MulModPredDs,
     IndivMulModPredDs2014,
     IndivMulModPredDm2014,
-    IndivPredDataset,
-    IndivPredDataModule,
 )
 
 __all__ = [
@@ -30,10 +27,7 @@ __all__ = [
     "n_sample_per_phase_to_file_name",
     "ParamDataset",
     "DataModule",
-    "PredictorDataset",
     "MulModPredDs",
     "IndivMulModPredDs2014",
     "IndivMulModPredDm2014",
-    "IndivPredDataset",
-    "IndivPredDataModule",
 ]

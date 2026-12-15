@@ -2,6 +2,8 @@
 # Written by Tianchu Zeng and CBIG under MIT license: https://github.com/ThomasYeoLab/CBIG/blob/master/LICENSE.md
 
 source activate CBIG_DELSSOME
+# Stop at the first failure, so a failed run or checker makes this script exit non-zero.
+set -e
 
 example_dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 python_dir=${example_dir}/../../group_level

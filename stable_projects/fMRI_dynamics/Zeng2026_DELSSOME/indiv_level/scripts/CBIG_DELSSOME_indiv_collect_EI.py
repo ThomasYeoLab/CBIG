@@ -24,6 +24,10 @@ It also accepts the replication layout: pass ``--from-pth`` to read
 ``best_from_test.pth`` files (as written by ``CBIG_DELSSOME_indiv_cmaes.py``)
 instead of ``EI_ratio.csv``.
 
+Every result found under ``--in-dir`` is collected. To collect only your cohort,
+pass ``--sub-list`` (one subject ID per line); results for anyone else are then
+left out.
+
 The demographics table needs a subject-ID column plus whatever the GAMLSS
 formula uses. With the defaults that means:
 
@@ -62,6 +66,24 @@ def find_subject_dirs(in_dir, filename):
     return sorted(found)
 
 
+def restrict_to_sub_list(subjects, sub_list):
+    """Keep only the subjects named in ``sub_list``; all of them must have a result."""
+    if not os.path.exists(sub_list):
+        raise SystemExit(f"[error] --sub-list: file not found: {sub_list}")
+    with open(sub_list) as fh:
+        wanted = {line.strip() for line in fh if line.strip()}
+    have = {subject_id for subject_id, _path in subjects}
+    missing = sorted(wanted - have)
+    if missing:
+        raise SystemExit(
+            f"[error] {len(missing)} subject(s) in {sub_list} have no result: "
+            f"{missing[:5]}{' ...' if len(missing) > 5 else ''}")
+    extra = len(have - wanted)
+    if extra:
+        print(f"[note] leaving out {extra} result(s) for subjects not in {sub_list}")
+    return [(s, p) for s, p in subjects if s in wanted]
+
+
 def read_ei_from_csv(path):
     frame = pd.read_csv(path)
     if "EI_ratio" not in frame.columns:
@@ -93,7 +115,9 @@ def derive_gamlss_columns(demogr):
         if not known.all():
             raise SystemExit(
                 "[error] 'sex' must be male/female (or m/f); found "
-                f"{sorted(set(sex[~known]))}. Add a 'numeric_sex' column "
+                f"{sorted(set(sex[~known]))} for "
+                f"{demogr.loc[~known, 'subject_id'].tolist()}. Leave them out "
+                "with --sub-list, or add a 'numeric_sex' column "
                 "(0 = male, 1 = female) if your coding differs.")
         demogr["numeric_sex"] = sex.isin(["female", "f"]).astype(int)
     if "site_scanner" not in demogr.columns:
@@ -120,6 +144,8 @@ def collect(args):
             "Run CBIG_DELSSOME_indiv_estimate_EI.py first, one --out-dir per "
             "subject (or pass --from-pth for the replication layout).")
     print(f"Found {len(subjects)} subject(s) with {filename} under {args.in_dir}")
+    if args.sub_list is not None:
+        subjects = restrict_to_sub_list(subjects, args.sub_list)
 
     rows = []
     n_roi = None
@@ -141,7 +167,7 @@ def collect(args):
     if args.demogr is not None:
         if not os.path.exists(args.demogr):
             raise SystemExit(f"[error] --demogr: file not found: {args.demogr}")
-        demogr = derive_gamlss_columns(pd.read_csv(args.demogr))
+        demogr = pd.read_csv(args.demogr)
         if args.id_column not in demogr.columns:
             raise SystemExit(
                 f"[error] --demogr has no '{args.id_column}' column "
@@ -149,6 +175,9 @@ def collect(args):
         demogr = demogr.rename(columns={args.id_column: "subject_id"})
         demogr["subject_id"] = demogr["subject_id"].astype(str)
         table["subject_id"] = table["subject_id"].astype(str)
+        # Only the collected subjects' rows, so a row for anyone else cannot stop the run.
+        demogr = derive_gamlss_columns(
+            demogr[demogr["subject_id"].isin(table["subject_id"])])
         merged = table.merge(demogr, on="subject_id", how="left")
         missing = merged[merged["age_in_years"].isna()]["subject_id"].tolist() \
             if "age_in_years" in merged.columns else []
@@ -189,6 +218,9 @@ def build_parser():
                    "scanner). Strongly recommended: GAMLSS needs it.")
     p.add_argument("--id-column", default="subject_id",
                    help="Subject-ID column in the demographics CSV.")
+    p.add_argument("--sub-list", default=None,
+                   help="Text file with one subject ID per line. Only these "
+                   "subjects are collected, and each must have a result.")
     p.add_argument("--from-pth", action="store_true",
                    help="Read best_from_test.pth instead of EI_ratio.csv, for "
                    "output produced by CBIG_DELSSOME_indiv_cmaes.py.")

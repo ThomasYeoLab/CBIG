@@ -13,7 +13,7 @@ import warnings
 from models.CBIG_DELSSOME_model import MultiModalCostPredictor
 from models.CBIG_DELSSOME_pMFM import MfmModel
 
-from utils.CBIG_DELSSOME_pFIC_utils import parameterize_myelin_rsfc_MFM2013, read_predictor_constants
+from utils.CBIG_DELSSOME_pFIC_utils import parameterize_myelin_rsfc_MFM2013, read_predictor_constants, move_to_cpu
 
 
 def train_help_function(config,
@@ -28,7 +28,8 @@ def train_help_function(config,
                         euler_epoch_range,
                         trials,
                         next_epoch,
-                        seed=None):
+                        seed=None,
+                        device='cpu'):
     mfm_trainer = CMAES_Trainer(config=config,
                                 myelin=myelin,
                                 RSFC_gradient=RSFC_gradient,
@@ -38,7 +39,8 @@ def train_help_function(config,
                                 save_param_dir=save_param_dir,
                                 num_epoch=num_epochs,
                                 dl_epoch_range=dl_epoch_range,
-                                euler_epoch_range=euler_epoch_range)
+                                euler_epoch_range=euler_epoch_range,
+                                device=device)
     if seed is None:
         trials = trials
     else:
@@ -65,7 +67,7 @@ def train_help_function(config,
 class CMAES_Trainer:
 
     def __init__(self, config, myelin, RSFC_gradient, sc_mat, fc_emp, fcd_cdf_emp, save_param_dir, num_epoch,
-                 dl_epoch_range, euler_epoch_range):
+                 dl_epoch_range, euler_epoch_range, device='cpu'):
         """Initialize CMA-ES trainer
 
         Args:
@@ -79,26 +81,31 @@ class CMAES_Trainer:
             num_epochs (int): total epochs
             dl_epoch_range (list): the epochs for DELSSOME CMA-ES
             euler_epoch_range (list): the epochs for Euler CMA-ES
+            device (str or torch.device): the device to run on, 'cpu' (default) or 'cuda:n'
 
         """
 
-        self.device = 'cpu'
+        self.device = torch.device(device)
 
         self.config = config
 
+        # The inputs are moved once, here, so everything downstream stays on self.device.
         self.N = myelin.shape[0]
-        self.myelin = myelin  # [N, 1]
-        self.RSFC_gradient = RSFC_gradient  # [N, 1]
-        self.concat_mat = torch.hstack((torch.ones_like(myelin), myelin, RSFC_gradient))  # [N, 3]
+        self.myelin = myelin.to(self.device)  # [N, 1]
+        self.RSFC_gradient = RSFC_gradient.to(self.device)  # [N, 1]
+        self.concat_mat = torch.hstack((torch.ones_like(self.myelin), self.myelin, self.RSFC_gradient))  # [N, 3]
         self.pinv_concat_mat = torch.linalg.pinv(self.concat_mat)  # [3, N]
 
-        self.sc_euler = torch.as_tensor(sc_mat / torch.max(sc_mat) * 0.02)
+        sc_mat = sc_mat.to(self.device)
+        self.sc_euler = sc_mat / torch.max(sc_mat) * 0.02
         # [N, N] for Euler integration
         self.sc_dl = self.sc_euler
-        self.fc_euler = torch.as_tensor(fc_emp)
+        self.fc_euler = fc_emp.to(self.device)
         self.fc_dl = self.fc_euler
-        self.fcd_dl = torch.diff(fcd_cdf_emp.squeeze(), dim=0, prepend=torch.as_tensor([0]))  # [bins]
-        self.fcd_cdf_euler = fcd_cdf_emp  # [bins, 1]
+        self.fcd_cdf_euler = fcd_cdf_emp.to(self.device)  # [bins, 1]
+        self.fcd_dl = torch.diff(self.fcd_cdf_euler.squeeze(),
+                                 dim=0,
+                                 prepend=torch.as_tensor([0], device=self.device))  # [bins]
 
         self.parameter_dim = 3 * self.N + 1  # 3N + 1. The dimension of parameters in MFM model.
         self.d_param = 3  # The dimension of the parameter per region
@@ -145,7 +152,8 @@ class CMAES_Trainer:
             predictor_save_path, self.d_transformer = read_predictor_constants(config)
             self.dl_predictor = MultiModalCostPredictor(n_regions=self.N, d_param=self.d_param, d=self.d_transformer)
             self.dl_predictor.load_state_dict(
-                torch.load(predictor_save_path, map_location=torch.device(self.device))['model_state_dict'])
+                torch.load(predictor_save_path, map_location=self.device)['model_state_dict'])
+            self.dl_predictor.to(self.device)
             print('Successfully loaded.')
 
         self.save_param_dir = save_param_dir
@@ -174,7 +182,7 @@ class CMAES_Trainer:
         with torch.no_grad():
             # Transpose: CMA-ES stores parameters as [features, batch]; predictor expects [batch, features]
             parameter = parameter.T  # [n_param, 3N+1]
-            valid_param_list = torch.arange(0, parameter.shape[0], 1)
+            valid_param_list = torch.arange(0, parameter.shape[0], 1, device=self.device)
 
             count_valid = len(valid_param_list)
             select_param_sets = self.select_param_sets
@@ -209,7 +217,8 @@ class CMAES_Trainer:
 
             print("Start saving parameter, valid_param_list and loss...")
             save_dict = {'parameter': parameter.T, 'valid_param_list': valid_param_list, 'FC_FCD_loss': pred_loss}
-            torch.save(save_dict, os.path.join(self.save_param_dir, 'param_save_epoch' + str(epoch) + '.pth'))
+            torch.save(move_to_cpu(save_dict),
+                       os.path.join(self.save_param_dir, 'param_save_epoch' + str(epoch) + '.pth'))
             print("Successfully saved params and losses.")
 
             return loss_sorted[:select_param_sets], index_sorted[:select_param_sets]
@@ -237,8 +246,8 @@ class CMAES_Trainer:
         valid_M_mask = valid_M_mask.view(self.param_dup, self.param_sets).T  # [param_sets, param_dup]
 
         valid_param_list = []  # record valid param index
-        fc_sim = torch.zeros(self.param_sets, self.N, self.N)
-        fcd_hist = torch.zeros(self.fcd_hist_bins, self.param_sets)
+        fc_sim = torch.zeros(self.param_sets, self.N, self.N, device=self.device)
+        fcd_hist = torch.zeros(self.fcd_hist_bins, self.param_sets, device=self.device)
         count_valid = 0
         for i in range(self.param_sets):
             # for each set of parameter
@@ -273,12 +282,13 @@ class CMAES_Trainer:
         FC_FCD_loss = torch.hstack((corr_loss.unsqueeze(1), L1_loss.unsqueeze(1), ks_loss.unsqueeze(1)))
 
         loss_sorted, index_sorted_in_valid = torch.sort(total_loss, descending=False)
-        valid_param_list = torch.as_tensor(valid_param_list)
+        valid_param_list = torch.as_tensor(valid_param_list, device=self.device)
         index_sorted = valid_param_list[index_sorted_in_valid]
 
         print("Start saving parameter, valid_param_list and loss...")
         save_dict = {'parameter': parameter, 'valid_param_list': valid_param_list, 'FC_FCD_loss': FC_FCD_loss}
-        torch.save(save_dict, os.path.join(self.save_param_dir, 'param_save_epoch' + str(epoch) + '.pth'))
+        torch.save(move_to_cpu(save_dict),
+                   os.path.join(self.save_param_dir, 'param_save_epoch' + str(epoch) + '.pth'))
         print("Successfully saved params and losses.")
 
         return loss_sorted[:select_param_sets], index_sorted[:select_param_sets]
@@ -289,7 +299,7 @@ class CMAES_Trainer:
 
         N = self.N
         # Define search range.
-        search_range = torch.zeros(self.parameter_dim, 2)
+        search_range = torch.zeros(self.parameter_dim, 2, device=self.device)
         search_range[0:N, 0] = 0  # search range for w
         search_range[0:N, 1] = 1
         search_range[N:2 * N, 0] = 0  # search range for I
@@ -313,9 +323,10 @@ class CMAES_Trainer:
             previous_final_state_path = os.path.join(self.save_param_dir, 'final_state.pth')
             if not os.path.exists(previous_final_state_path):
                 raise Exception("Previous final state path doesn't exist.")
-            final_dict = torch.load(previous_final_state_path, map_location=torch.device(self.device))
+            final_dict = torch.load(previous_final_state_path, map_location=self.device)
             seed = final_dict['seed']
-            random_state = final_dict['random_state']
+            # map_location put every tensor on self.device, but set_state needs a CPU tensor.
+            random_state = final_dict['random_state'].cpu()
             m_k = final_dict['m']
             sigma_k = final_dict['sigma']
             cov_k = final_dict['cov']
@@ -324,6 +335,11 @@ class CMAES_Trainer:
 
             rand_ge = torch.manual_seed(seed)
             rand_ge.set_state(random_state)
+            if self.device.type == 'cuda' and 'cuda_random_state' in final_dict:
+                # set_state restores only the CPU generator, and torch.manual_seed put the GPU one
+                # back at the seed's start; restore where the previous run left it, or the resumed
+                # epochs are not reproducible.
+                torch.cuda.set_rng_state(final_dict['cuda_random_state'].cpu(), self.device)
             print("Successfully loaded previous parameters. Will start next epochs.")
 
         else:
@@ -355,7 +371,9 @@ class CMAES_Trainer:
             'p_c': p_c_k,
             'epoch': k,
         }
-        torch.save(final_dict, os.path.join(self.save_param_dir, 'final_state.pth'))
+        if self.device.type == 'cuda':
+            final_dict['cuda_random_state'] = torch.cuda.get_rng_state(self.device)
+        torch.save(move_to_cpu(final_dict), os.path.join(self.save_param_dir, 'final_state.pth'))
         print("Random seed, random state and final CMA-ES parameters saved.")
 
         return 0
@@ -391,24 +409,25 @@ class CMAES_Trainer:
 
         # From 3N+1 parameters and concat_mat's pseudo inverse
         init_parameters = torch.rand(
-            self.parameter_dim) * (search_range[:, 1] - search_range[:, 0]) + search_range[:, 0]  # [3*N+1]
+            self.parameter_dim,
+            device=self.device) * (search_range[:, 1] - search_range[:, 0]) + search_range[:, 0]  # [3*N+1]
         init_parameters = init_parameters.unsqueeze(1)  # [3*N+1, 1]
         start_point_w = torch.matmul(self.pinv_concat_mat, init_parameters[0:N]).squeeze()
         start_point_I0 = torch.matmul(self.pinv_concat_mat, init_parameters[N:2 * N]).squeeze()
         start_point_sigma = torch.matmul(self.pinv_concat_mat, init_parameters[2 * N + 1:]).squeeze()
 
         # Init m_0 for CMA-ES, just by experience
-        m_0 = torch.zeros(self.param_dim)
+        m_0 = torch.zeros(self.param_dim, device=self.device)
         m_0[0:3] = start_point_w
         m_0[3:6] = start_point_I0
         m_0[6] = init_parameters[2 * N]  # G
         m_0[7:] = start_point_sigma
 
         sigma_0 = 0.2
-        p_sigma_0 = torch.zeros(self.param_dim, 1)
-        p_c_0 = torch.zeros(self.param_dim, 1)
-        V_ini = torch.eye(self.param_dim)
-        Lambda_ini = torch.ones(self.param_dim)
+        p_sigma_0 = torch.zeros(self.param_dim, 1, device=self.device)
+        p_c_0 = torch.zeros(self.param_dim, 1, device=self.device)
+        V_ini = torch.eye(self.param_dim, device=self.device)
+        Lambda_ini = torch.ones(self.param_dim, device=self.device)
         Lambda_ini[0:3] = start_point_w[0]
         Lambda_ini[3:6] = start_point_I0[0]
         Lambda_ini[6] = 0.4
@@ -471,8 +490,9 @@ class CMAES_Trainer:
         valid_count = 0
         total_count = 0
         total_threshold = 20000 * self.param_sets
-        sampled_params = torch.zeros(self.param_dim, self.param_sets)
-        sampled_parameters = torch.zeros(self.parameter_dim, self.param_sets)  # [3*N+1, param_sets]
+        sampled_params = torch.zeros(self.param_dim, self.param_sets, device=self.device)
+        sampled_parameters = torch.zeros(self.parameter_dim, self.param_sets,
+                                         device=self.device)  # [3*N+1, param_sets]
         while valid_count < self.param_sets:
             sampled_params[:, valid_count] = multivariate_normal.sample()  # [10, param_sets]
             sampled_parameters[:, valid_count] = self.get_parameters(sampled_params[:, valid_count]).squeeze()
@@ -491,16 +511,17 @@ class CMAES_Trainer:
 
 class pMFM_Validator:
 
-    def __init__(self, config, save_param_dir, val_save_dir, val_by_dl=False):
+    def __init__(self, config, save_param_dir, val_save_dir, val_by_dl=False, device='cpu'):
         """
         Args:
             config: config file content
             save_param_dir (str): the parameters saving directory from CMA-ES training
             val_save_dir (str): the saving directory for validation results
             val_by_dl (boolean): Defaults to False. whether to validate by DELSSOME model
+            device (str or torch.device): the device to run on, 'cpu' (default) or 'cuda:n'
         """
 
-        self.device = 'cpu'
+        self.device = torch.device(device)
 
         self.config = config
 
@@ -528,7 +549,8 @@ class pMFM_Validator:
                                                               d_param=self.parameters_dim,
                                                               d=d_transformer)
             self.predict_model_pFIC.load_state_dict(
-                torch.load(predictor_save_path, map_location=torch.device(self.device))['model_state_dict'])
+                torch.load(predictor_save_path, map_location=self.device)['model_state_dict'])
+            self.predict_model_pFIC.to(self.device)
             print('Successfully loaded.')
 
         self.save_param_dir = save_param_dir
@@ -547,13 +569,13 @@ class pMFM_Validator:
         torch.manual_seed(seed)
 
         start_time = time.time()
-        parameter_all_epochs = torch.zeros(self.parameters_dim, num_epochs)
+        parameter_all_epochs = torch.zeros(self.parameters_dim, num_epochs, device=self.device)
         for epoch in range(num_epochs):
             parameter_path = os.path.join(self.save_param_dir, f'param_save_epoch{epoch}.pth')
             if not os.path.exists(parameter_path):
                 warnings.warn("Path doesn't exist.")
                 return 1
-            d = torch.load(parameter_path, map_location=torch.device(self.device))
+            d = torch.load(parameter_path, map_location=self.device)
 
             valid_param_list_train = d['valid_param_list']
             parameter = d['parameter']
@@ -578,8 +600,8 @@ class pMFM_Validator:
         valid_M_mask = valid_M_mask.view(self.param_dup, num_epochs).T  # [param_sets, param_dup]
 
         valid_param_list = []  # record valid param index
-        fc_sim = torch.zeros(num_epochs, self.N, self.N)
-        fcd_hist = torch.zeros(self.fcd_hist_bins, num_epochs)
+        fc_sim = torch.zeros(num_epochs, self.N, self.N, device=self.device)
+        fcd_hist = torch.zeros(self.fcd_hist_bins, num_epochs, device=self.device)
         count_valid = 0
         for i in range(num_epochs):
             # for each set of parameter
@@ -599,7 +621,7 @@ class pMFM_Validator:
         fcd_hist = fcd_hist[:, :count_valid]
         total_loss, corr_loss, L1_loss, ks_loss = MfmModel.all_loss_calculate_from_fc_fcd(
             fc_sim, fcd_hist, fc_emp, fcd_cdf_emp)  # [count_valid]
-        valid_param_list = torch.as_tensor(valid_param_list)
+        valid_param_list = torch.as_tensor(valid_param_list, device=self.device)
         elapsed_time = time.time() - start_time
         print("Validation elapsed time: ", elapsed_time)
 
@@ -612,7 +634,7 @@ class pMFM_Validator:
             'ks_loss': ks_loss,
             'seed': seed
         }
-        torch.save(save_dict, os.path.join(self.val_save_dir, 'best_params_all_epochs.pth'))
+        torch.save(move_to_cpu(save_dict), os.path.join(self.val_save_dir, 'best_params_all_epochs.pth'))
         print("Successfully saved test results.")
 
         print(" -- Validation done -- ")
@@ -629,7 +651,7 @@ class pMFM_Validator:
         parameter_path = os.path.join(self.save_param_dir, f'param_save_epoch{epoch}.pth')
         if not os.path.exists(parameter_path):
             raise Exception("Path doesn't exist.")
-        d = torch.load(parameter_path, map_location=torch.device(self.device))
+        d = torch.load(parameter_path, map_location=self.device)
 
         valid_param_list_pre = d['valid_param_list']
         parameter = d['parameter']
@@ -658,7 +680,7 @@ class pMFM_Validator:
             'ks_loss': ks_loss,
             'seed': seed
         }
-        torch.save(save_dict, os.path.join(self.val_save_dir, f'best_param{epoch}' + '.pth'))
+        torch.save(move_to_cpu(save_dict), os.path.join(self.val_save_dir, f'best_param{epoch}' + '.pth'))
         print("Successfully saved.")
 
         print(" -- Done validating -- ")
@@ -693,7 +715,7 @@ class pMFM_Validator:
     def _val_best_parameter_by_dl(self, parameter, sc_euler, fc_emp, fcd_cdf_emp):
         self.predict_model_pFIC.eval()
         with torch.no_grad():
-            ut_mask = torch.triu(torch.ones(self.N, self.N, dtype=torch.bool), 1)
+            ut_mask = torch.triu(torch.ones(self.N, self.N, dtype=torch.bool, device=self.device), 1)
             sc_dl = sc_euler
             # Transpose: CMA-ES stores parameters as [features, batch]; the predictor
             # expects [batch, features].
@@ -701,8 +723,9 @@ class pMFM_Validator:
             sc_this = sc_dl.unsqueeze(0).expand(parameter.shape[0], -1)
             # # [IMPORTANT] the probability this parameter will be valid.
 
-            fc_dl = torch.as_tensor(fc_emp[ut_mask]).unsqueeze(0)
-            fcd_dl = torch.diff(fcd_cdf_emp.squeeze(), dim=0, prepend=torch.as_tensor([0])).unsqueeze(0)
+            fc_dl = fc_emp[ut_mask].unsqueeze(0)
+            fcd_dl = torch.diff(fcd_cdf_emp.squeeze(), dim=0,
+                                prepend=torch.as_tensor([0], device=self.device)).unsqueeze(0)
             pred_loss = self.predict_model_pFIC(parameter, sc_this, fc_dl, fcd_dl)  # [n_param, 3]
             pred_loss = torch.squeeze(pred_loss)
             return pred_loss[0], pred_loss[1], pred_loss[2]
@@ -710,7 +733,7 @@ class pMFM_Validator:
 
 class pMFM_Tester:
 
-    def __init__(self, config, val_dirs, test_dir, trained_epochs):
+    def __init__(self, config, val_dirs, test_dir, trained_epochs, device='cpu'):
         """
         Args:
             config: config file content
@@ -719,9 +742,10 @@ class pMFM_Tester:
             when val_dirs are validation directories, use function select_best_from_val
             test_dir: diretory saving test results.
             trained_epochs (int): total epochs
+            device (str or torch.device): the device to run on, 'cpu' (default) or 'cuda:n'
         """
 
-        self.device = 'cpu'
+        self.device = torch.device(device)
 
         self.config = config
 
@@ -772,8 +796,9 @@ class pMFM_Tester:
         torch.manual_seed(seed)
 
         # Load validation results
-        parameter_sets = torch.zeros(self.parameters_dim, self.val_dirs_len * self.trained_epochs)
-        val_loss_sets = torch.ones(self.val_dirs_len * self.trained_epochs) * 3
+        parameter_sets = torch.zeros(self.parameters_dim, self.val_dirs_len * self.trained_epochs,
+                                     device=self.device)
+        val_loss_sets = torch.ones(self.val_dirs_len * self.trained_epochs, device=self.device) * 3
         valid_val_dir_count = 0
         valid_val_epoch_count = 0
         for val_dir_i in range(self.val_dirs_len):
@@ -785,7 +810,7 @@ class pMFM_Tester:
             param_all_epochs_val_path = os.path.join(val_dir, 'best_params_all_epochs.pth')
             if os.path.exists(param_all_epochs_val_path):
                 print(f"Find {param_all_epochs_val_path}.")
-                d = torch.load(param_all_epochs_val_path, map_location=torch.device(self.device))
+                d = torch.load(param_all_epochs_val_path, map_location=self.device)
                 print('valid_param_list: ', d['valid_param_list'])
                 if len(d['valid_param_list']) == 0:
                     print("valid_param_list is empty.")
@@ -803,7 +828,7 @@ class pMFM_Tester:
                         print(f"{param_val_path} cannot be found.")
                         continue
                     valid_val_epoch_count += 1
-                    d = torch.load(param_val_path, map_location=torch.device(self.device))
+                    d = torch.load(param_val_path, map_location=self.device)
                     parameter_sets[:, val_dir_i * self.trained_epochs + epoch] = torch.squeeze(d['parameter'])
                     val_loss_sets[val_dir_i * self.trained_epochs +
                                   epoch] = d['corr_loss'] + d['l1_loss'] + d['ks_loss']
@@ -834,8 +859,8 @@ class pMFM_Tester:
 
         # Compute FC, FCD and then loss
         valid_param_list = []  # record valid param index
-        fc_sim = torch.zeros(self.param_sets, self.N, self.N)
-        fcd_hist = torch.zeros(self.fcd_hist_bins, self.param_sets)
+        fc_sim = torch.zeros(self.param_sets, self.N, self.N, device=self.device)
+        fcd_hist = torch.zeros(self.fcd_hist_bins, self.param_sets, device=self.device)
         count_valid = 0
         for i in range(self.param_sets):
             # for each set of parameter
@@ -855,7 +880,7 @@ class pMFM_Tester:
         fcd_hist = fcd_hist[:, :count_valid]
         total_loss, corr_loss, L1_loss, ks_loss = MfmModel.all_loss_calculate_from_fc_fcd(
             fc_sim, fcd_hist, fc_emp, fcd_cdf_emp)  # [count_valid]
-        valid_param_list = torch.as_tensor(valid_param_list)
+        valid_param_list = torch.as_tensor(valid_param_list, device=self.device)
 
         print('Start saving results...')
         save_dict = {
@@ -868,7 +893,7 @@ class pMFM_Tester:
             'ks_loss': ks_loss,
             'seed': seed
         }
-        torch.save(save_dict, os.path.join(self.test_dir, 'test_results.pth'))
+        torch.save(move_to_cpu(save_dict), os.path.join(self.test_dir, 'test_results.pth'))
         print("Successfully saved test results.")
 
         print(" -- Done testing -- ")
@@ -883,8 +908,9 @@ class pMFM_Tester:
 
         print(" -- Start testing -- ")
 
-        parameter_sets = torch.zeros(self.parameters_dim, self.val_dirs_len * self.trained_epochs)
-        val_loss_sets = torch.ones(self.val_dirs_len * self.trained_epochs, 4) * 3
+        parameter_sets = torch.zeros(self.parameters_dim, self.val_dirs_len * self.trained_epochs,
+                                     device=self.device)
+        val_loss_sets = torch.ones(self.val_dirs_len * self.trained_epochs, 4, device=self.device) * 3
         # [total, corr, L1, ks]
         valid_val_dir_count = 0
         valid_val_epoch_count = 0
@@ -897,7 +923,7 @@ class pMFM_Tester:
             param_all_epochs_val_path = os.path.join(val_dir, 'best_params_all_epochs.pth')
             if os.path.exists(param_all_epochs_val_path):
                 print(f"Find {param_all_epochs_val_path}.")
-                d = torch.load(param_all_epochs_val_path, map_location=torch.device(self.device))
+                d = torch.load(param_all_epochs_val_path, map_location=self.device)
                 print('valid_param_list: ', d['valid_param_list'])
                 if len(d['valid_param_list']) == 0:
                     print("valid_param_list is empty.")
@@ -920,7 +946,7 @@ class pMFM_Tester:
                         print(f"{param_val_path} cannot be found.")
                         continue
                     valid_val_epoch_count += 1
-                    d = torch.load(param_val_path, map_location=torch.device(self.device))
+                    d = torch.load(param_val_path, map_location=self.device)
                     parameter_sets[:, val_dir_i * self.trained_epochs + epoch] = torch.squeeze(d['parameter'])
                     val_loss_sets[val_dir_i * self.trained_epochs + epoch, 1] = d['corr_loss']
                     val_loss_sets[val_dir_i * self.trained_epochs + epoch, 2] = d['l1_loss']
@@ -948,7 +974,7 @@ class pMFM_Tester:
             'l1_loss': all_loss[:, 2],
             'ks_loss': all_loss[:, 3]
         }
-        torch.save(save_dict, os.path.join(self.test_dir, 'val_results.pth'))
+        torch.save(move_to_cpu(save_dict), os.path.join(self.test_dir, 'val_results.pth'))
         print("Successfully saved test results.")
 
         print(" -- Done testing -- ")
@@ -965,8 +991,9 @@ class pMFM_Tester:
         print(" -- Start testing -- ")
         train_dirs = self.val_dirs
         train_dirs_len = len(train_dirs)
-        parameter_sets = torch.zeros(self.parameters_dim, train_dirs_len * self.trained_epochs)  # [parameters_dim, 500]
-        train_loss_sets = torch.ones(train_dirs_len * self.trained_epochs, 4) * 3
+        parameter_sets = torch.zeros(self.parameters_dim, train_dirs_len * self.trained_epochs,
+                                     device=self.device)  # [parameters_dim, 500]
+        train_loss_sets = torch.ones(train_dirs_len * self.trained_epochs, 4, device=self.device) * 3
         # [total, corr, L1, ks]
         valid_train_dir_count = 0
         for train_dir_i in range(train_dirs_len):
@@ -980,7 +1007,7 @@ class pMFM_Tester:
                 if not os.path.exists(param_save_path):
                     print(f"{param_save_path} cannot be found.")
                     continue
-                d = torch.load(param_save_path, map_location=torch.device(self.device))
+                d = torch.load(param_save_path, map_location=self.device)
                 FC_FCD_loss = d['FC_FCD_loss']
                 total_loss = torch.sum(FC_FCD_loss, dim=1)
                 index_min_loss = torch.argmin(total_loss).item()
@@ -1008,7 +1035,7 @@ class pMFM_Tester:
             'l1_loss': sorted_loss[:, 2],
             'ks_loss': sorted_loss[:, 3]
         }
-        torch.save(save_dict, os.path.join(self.test_dir, 'train_results.pth'))
+        torch.save(move_to_cpu(save_dict), os.path.join(self.test_dir, 'train_results.pth'))
         print("Successfully saved test results.")
         print(" -- Done testing -- ")
         return 0

@@ -10,7 +10,7 @@ import math
 
 class HopfModel:
     """
-    Class for Hopf model.
+    Class for the Hopf whole-brain model (Ponce-Alvarez & Deco 2024).
 
     Attributes
     ----------
@@ -28,10 +28,12 @@ class HopfModel:
             Parameters for the Hopf model.
         """
         torch.set_default_dtype(torch.float64)
+        # The device of the parameters is the device the whole simulation runs on.
+        self.device = parameter.device
         self.N = (parameter.shape[0] - 1) // 3  # N = 68 ROIs
         self.M = parameter.shape[1]  # num of parameter sets
         self.parameter = parameter
-        self.sc_euler = sc_euler
+        self.sc_euler = sc_euler.to(self.device)
         self.dt = dt
         self.a = parameter[0:self.N]  # [N, M]
         self.omega = parameter[self.N:2 * self.N]
@@ -69,10 +71,10 @@ class HopfModel:
         t_inter = int(round(TR / dt))
 
         # Set initial values
-        x_real_ts = torch.zeros(N, M, t_len // t_inter + 1)
-        y_imag_ts = torch.zeros(N, M, t_len // t_inter + 1)
-        x_real = torch.zeros(N, M)
-        y_imag = torch.zeros(N, M)
+        x_real_ts = torch.zeros(N, M, t_len // t_inter + 1, device=self.device)
+        y_imag_ts = torch.zeros(N, M, t_len // t_inter + 1, device=self.device)
+        x_real = torch.zeros(N, M, device=self.device)
+        y_imag = torch.zeros(N, M, device=self.device)
 
         count_tp = 0
 
@@ -89,8 +91,8 @@ class HopfModel:
 
         for t1 in warm_loop:
             dx_dt, dy_dt = self._dynamical_equations(x_real, y_imag)
-            x_real = x_real + dx_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
-            y_imag = y_imag + dy_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            x_real = x_real + dx_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
+            y_imag = y_imag + dy_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
 
         if use_tqdm:
             warm_loop.close()
@@ -99,8 +101,8 @@ class HopfModel:
         # Start calculating
         for t in main_loop:
             dx_dt, dy_dt = self._dynamical_equations(x_real, y_imag)
-            x_real = x_real + dx_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
-            y_imag = y_imag + dy_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            x_real = x_real + dx_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
+            y_imag = y_imag + dy_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
 
             if (t + 1) % t_inter == 0:  # record every TR
                 x_real_ts[:, :, count_tp] = x_real
@@ -113,7 +115,7 @@ class HopfModel:
         burn_in_ts = int(burn_in_t / TR)
 
         # Check excitatory firing rate to filter those fMRI outside firing rate range.
-        valid_M_mask = torch.ones(M, dtype=torch.bool)
+        valid_M_mask = torch.ones(M, dtype=torch.bool, device=self.device)
         for i in range(self.M):
             if torch.isnan(x_real_ts[:, i, :]).any():
                 valid_M_mask[i] = False

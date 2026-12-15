@@ -3,6 +3,8 @@
 
 # module load cuda/12.4  # For GPU users please uncomment this line
 source activate CBIG_DELSSOME
+# Stop at the first failure, so a failed run or checker makes this script exit non-zero.
+set -e
 
 example_dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 model_trainer_dir=${example_dir}/../../group_level

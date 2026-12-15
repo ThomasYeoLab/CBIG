@@ -2,10 +2,13 @@
 # Tested with Python 3.13 on Linux (Anaconda / pip).
 #
 # Install PyTorch separately first if you need a specific CUDA build, e.g.:
-#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
 
 torch>=2.1
-lightning>=2.5,<3
+# 2.6.6 fixes arbitrary code execution from a crafted checkpoint in
+# load_from_checkpoint. lightning also installs pytorch-lightning, so pin both.
+lightning>=2.6.6,<3
+pytorch-lightning>=2.6.6,<3
 torchmetrics>=1.0
 optuna>=3.5
 optuna-integration>=3.5
@@ -15,7 +18,6 @@ kaleido          # for Optuna's static plot export
 numpy
 pandas
 scipy
-scikit-learn
+scikit-learn     # used by Optuna's parameter-importance plot
 matplotlib
-seaborn
 tqdm

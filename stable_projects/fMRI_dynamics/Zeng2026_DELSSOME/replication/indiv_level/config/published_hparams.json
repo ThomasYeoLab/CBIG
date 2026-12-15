@@ -1,0 +1,17 @@
+{
+  "lr": 0.00022336628163999923,
+  "exp_lr_gamma": 0.9747495489117219,
+  "d": 128,
+  "transformer_layers": 5,
+  "transformer_heads": 16,
+  "mlp_n_layers": 2,
+  "mlp_hidden": [
+    146,
+    58
+  ],
+  "n_regions": 68,
+  "d_param": 3,
+  "bins": 10000,
+  "fc_score_out_dim": 2,
+  "fcd_score_out_dim": 1
+}

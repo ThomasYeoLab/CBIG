@@ -32,10 +32,12 @@ class MfmModel:
         # Model Adaptation
         self.is_w_IE_fixed = True
 
+        # The device of the parameters is the device the whole simulation runs on.
+        self.device = parameter.device
         self.N = (parameter.shape[0] - 1) // 3  # N = 68 ROIs
         self.M = parameter.shape[1]  # num of parameter sets
         self.parameter = parameter
-        self.sc_euler = sc_euler
+        self.sc_euler = sc_euler.to(self.device)
         self.dt = dt
         self.w_EE = parameter[0:self.N]
         self.w_EI = parameter[self.N:2 * self.N]
@@ -95,8 +97,11 @@ class MfmModel:
         # Calculate I_I fixed point
         I_I_ini = 0.296385800197336 * np.ones((self.N, self.M))
         I_I_ave = np.ones_like(I_I_ini)
+        w_EI_np = self.w_EI.cpu().numpy()
+        # fsolve works in numpy and calls _solve_I_I many times per parameter set, so w_EI
+        # comes back to the host once here rather than on every callback.
         for m in range(self.M):
-            I_I_func_args = self.S_E_ave, self.w_EI[:, m]
+            I_I_func_args = self.S_E_ave, w_EI_np[:, m]
             I_I_ave[:, m], info_dict, ier, message = fsolve(self._solve_I_I,
                                                             I_I_ini[:, m],
                                                             args=I_I_func_args,
@@ -107,10 +112,11 @@ class MfmModel:
         # Calculate w_IE
         S_I_ave = self.tau_I * (self.a_I * I_I_ave - self.b_I) / (1 - np.exp(-self.d_I *
                                                                              (self.a_I * I_I_ave - self.b_I)))
-        S_I_ave = torch.as_tensor(S_I_ave)
+        S_I_ave = torch.as_tensor(S_I_ave, device=self.device)
         self.S_I_ave = S_I_ave
         self.w_IE = (self.W_E * self.I_0 + self.w_EE * self.J_NMDA * self.S_E_ave + self.G * self.J_NMDA *
-                     torch.matmul(self.sc_euler, self.S_E_ave * torch.ones(self.N, self.M)) - I_E_ave) / S_I_ave
+                     torch.matmul(self.sc_euler, self.S_E_ave * torch.ones(self.N, self.M, device=self.device)) -
+                     I_E_ave) / S_I_ave
         # w_IE: [N, M]
 
         print("pFIC model successfully initialized... ")
@@ -140,15 +146,15 @@ class MfmModel:
         t_inter = int(round(TR / dt))
 
         # Set initial values
-        r_E = torch.zeros(N, M)
-        z = torch.zeros(N, M)
-        f = torch.ones(N, M)
-        v_volume = torch.ones(N, M)
-        q = torch.ones(N, M)
-        bold = torch.zeros(N, M, t_len // t_inter + 1)
+        r_E = torch.zeros(N, M, device=self.device)
+        z = torch.zeros(N, M, device=self.device)
+        f = torch.ones(N, M, device=self.device)
+        v_volume = torch.ones(N, M, device=self.device)
+        q = torch.ones(N, M, device=self.device)
+        bold = torch.zeros(N, M, t_len // t_inter + 1, device=self.device)
         count_bold = 0
-        S_E = torch.ones(N, M) * self.S_E_ave
-        S_I = torch.ones(N, M) * 0.1433408985
+        S_E = torch.ones(N, M, device=self.device) * self.S_E_ave
+        S_I = torch.ones(N, M, device=self.device) * 0.1433408985
 
         bold_time_start = time.time()
         print("Start warm-up ...")
@@ -162,23 +168,23 @@ class MfmModel:
 
         for t1 in warm_loop:
             dSE_dt, dSI_dt, _ = self._synaptic_dynamical_equations(S_E, S_I)
-            S_E = S_E + dSE_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
-            S_I = S_I + dSI_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            S_E = S_E + dSE_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
+            S_I = S_I + dSI_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
 
         if use_tqdm:
             warm_loop.close()
         print("Start forward simulation...")
 
-        S_E_ave = torch.zeros(N, M)
-        S_I_ave = torch.zeros(N, M)
-        r_E_ave = torch.zeros(N, M)
+        S_E_ave = torch.zeros(N, M, device=self.device)
+        S_I_ave = torch.zeros(N, M, device=self.device)
+        r_E_ave = torch.zeros(N, M, device=self.device)
 
         # Start calculating
         for t in main_loop:
             dSE_dt, dSI_dt, r_E = self._synaptic_dynamical_equations(S_E, S_I)
-            S_E = S_E + dSE_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            S_E = S_E + dSE_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
             # here math.sqrt(dt) is to make noise equivalent under different time interval, see notes.
-            S_I = S_I + dSI_dt * dt + self.sigma * torch.randn(N, M) * math.sqrt(dt)
+            S_I = S_I + dSI_dt * dt + self.sigma * torch.randn(N, M, device=self.device) * math.sqrt(dt)
             dz_dt, df_dt, dv_dt, dq_dt = self._hemodynamic_equations(S_E, z, f, v_volume, q)
             z = z + dz_dt * dt
             f = f + df_dt * dt
@@ -206,7 +212,7 @@ class MfmModel:
 
         # Filter out parameter sets where the simulation diverged (NaN in firing rate or BOLD signal);
         # downstream loss is only computed on valid runs.
-        valid_M_mask = torch.ones(M, dtype=torch.bool)
+        valid_M_mask = torch.ones(M, dtype=torch.bool, device=self.device)
         for i in range(self.M):
             if torch.isnan(r_E_ave[:, i]).any():
                 valid_M_mask[i] = False
@@ -252,8 +258,7 @@ class MfmModel:
         return dz_dt, df_dt, dv_dt, dq_dt
 
     def _solve_I_I(self, I_I_ave, S_E_ave, w_EI_m):
-        if torch.cuda.is_available():
-            w_EI_m = w_EI_m.cpu().numpy()
+        # I_I_ave and w_EI_m are numpy arrays of [N]; this is an fsolve residual callback.
         phi_I_I_ave = (self.a_I * I_I_ave - self.b_I) / (1 - np.exp(-self.d_I * (self.a_I * I_I_ave - self.b_I)))
         res = self.W_I * self.I_0 + self.J_NMDA * w_EI_m * S_E_ave - phi_I_I_ave * self.tau_I - I_I_ave
         return res

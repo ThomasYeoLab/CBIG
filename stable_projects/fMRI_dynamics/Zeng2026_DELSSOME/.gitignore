@@ -1,0 +1,17 @@
+# === .gitignore for the CBIG copy (stable_projects/fMRI_dynamics/Zeng2026_DELSSOME/) ===
+# CBIG's top-level .gitignore already covers examples/**/output and unit_tests/**/output.
+# This file adds only the folders a run of this project creates inside it by default.
+
+# Both replication suites: data/ (and the individual-level cmaes/) hold cohort data under
+# Data Use Agreements, and outputs/ is what a full run writes, including cluster job logs.
+replication/group_level/data
+replication/group_level/outputs
+replication/indiv_level/data
+replication/indiv_level/data_published_split
+replication/indiv_level/cmaes
+replication/indiv_level/outputs
+
+# Default DELSSOME_DATA_DIR / DELSSOME_LOG_DIR / DELSSOME_TMP_DIR of the individual-level tools.
+indiv_level/data/
+indiv_level/logs/
+indiv_level/tmp/

@@ -1,0 +1,57 @@
+# Continuous distribution families swept in phase 4's `search` step, then ranked by BIC.
+#
+# These are the 47 gamlss.dist families the paper's run fitted. The paper reports searching
+# "SHASH, Johnson's SU [JSU], generalized gamma, and normal distributions" -- that names
+# the families it discusses, not the extent of the sweep; the full list is here.
+#
+# SHASHo2 was adopted; SHASHo is within 0.12 BIC of it.
+#
+# Families that fail to converge on your cohort are skipped with a warning, not fatal.
+#
+BCCG
+BCPE
+BCT
+EGB2
+exGAUS
+EXP
+GA
+GB2
+GG
+GIG
+GT
+GU
+IG
+IGAMMA
+JSU
+JSUo
+LNO
+LO
+LOGNO
+LQNO
+NET
+NO
+NOF
+PARETO2
+PARETO2o
+PE
+PE2
+RG
+RGE
+SEP1
+SEP2
+SEP3
+SEP4
+SHASH
+SHASHo
+SHASHo2
+SN1
+SN2
+ST1
+ST2
+ST3
+ST4
+ST5
+TF
+WEI
+WEI2
+WEI3

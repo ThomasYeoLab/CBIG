@@ -10,10 +10,11 @@ from the bundled ``reference_output/`` beyond tolerance. So this file only decid
 WHICH examples run and WHERE their heavy data comes from; the numeric assertions
 live with the examples.
 
-Data resolution: the pFIC and Hopf group-level examples and the GAMLSS example run
-from small inputs committed under ``../examples/`` and need nothing else. The
-predictor-training example, the group-level DELSSOME example and the individual-level
-E/I example additionally need the larger training matrices / pretrained predictors,
+Data resolution: the three group-level Euler examples (pFIC, pMFM, Hopf) and the
+GAMLSS example run from small inputs committed under ``../examples/`` and need nothing
+else. The predictor-training example, the three group-level DELSSOME examples and the
+individual-level E/I example additionally need the larger training matrices / pretrained
+predictors,
 which may or may not be committed depending on which copy of the repository this is.
 Those are resolved on demand:
 
@@ -24,9 +25,10 @@ Those are resolved on demand:
      symlinked into place for the duration of the test and removed afterwards;
   3. otherwise the test is skipped with an explanatory message.
 
-Prerequisites: the ``CBIG_DELSSOME`` conda environment for the group-level tests and
-``CBIG_DELSSOME_indiv`` for the individual-level ones. On the CBIG cluster this is
-run during release testing, where ``$CBIG_TESTDATA_DIR`` is populated.
+Prerequisites: the ``CBIG_DELSSOME`` conda environment, active when this file runs, for
+the group-level tests, and ``CBIG_DELSSOME_indiv`` for the individual-level ones, which
+the test activates itself for those examples. On the CBIG cluster this is run during
+release testing, where ``$CBIG_TESTDATA_DIR`` is populated.
 """
 
 import os
@@ -39,6 +41,9 @@ GROUP_EXAMPLE_SCRIPTS = os.path.join(REPO, "examples", "group_level", "scripts")
 INDIV_EXAMPLES = os.path.join(REPO, "examples", "indiv_level")
 PROJ_REL = os.path.join("stable_projects", "fMRI_dynamics", "Zeng2026_DELSSOME")
 TESTDATA = os.environ.get("CBIG_TESTDATA_DIR")
+# The individual-level examples need Lightning and R/gamlss, which the group-level
+# CBIG_DELSSOME env does not have, so they run in their own env.
+INDIV_ENV = "CBIG_DELSSOME_indiv"
 
 
 class TestDELSSOMEExamples(unittest.TestCase):
@@ -74,9 +79,14 @@ class TestDELSSOMEExamples(unittest.TestCase):
         os.symlink(src, target)
         self._staged.append(target)
 
-    def _run_example(self, path):
+    def _run_example(self, path, conda_env=None):
+        """Run one example script, in ``conda_env`` if given, else in the current env."""
         self.assertTrue(os.path.exists(path), f"Missing example script: {path}")
-        result = subprocess.run(["bash", path], capture_output=True, text=True)
+        cmd = ["bash", path]
+        if conda_env:
+            # The example scripts call whichever ``python`` is first on PATH.
+            cmd = ["bash", "-c", f'source activate {conda_env} && exec bash "$0"', path]
+        result = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(result.returncode,
                          0,
                          msg=f"{os.path.basename(path)} exited with {result.returncode}\n"
@@ -86,7 +96,7 @@ class TestDELSSOMEExamples(unittest.TestCase):
         self._run_example(os.path.join(GROUP_EXAMPLE_SCRIPTS, script))
 
     def _run_indiv_example(self, script):
-        self._run_example(os.path.join(INDIV_EXAMPLES, script))
+        self._run_example(os.path.join(INDIV_EXAMPLES, script), conda_env=INDIV_ENV)
 
     # ----- group-level ---------------------------------------------------- #
     def test_cmaes_pfic(self):
@@ -95,9 +105,20 @@ class TestDELSSOMEExamples(unittest.TestCase):
     def test_cmaes_hopf(self):
         self._run_group_example("CBIG_DELSSOME_CMAES_Hopf_example.sh")
 
+    def test_cmaes_pmfm(self):
+        self._run_group_example("CBIG_DELSSOME_CMAES_pMFM_example.sh")
+
     def test_cmaes_pfic_dl(self):
         self._ensure_staged("pretrained_models")
         self._run_group_example("CBIG_DELSSOME_CMAES_pFIC_DL_example.sh")
+
+    def test_cmaes_pmfm_dl(self):
+        self._ensure_staged("pretrained_models")
+        self._run_group_example("CBIG_DELSSOME_CMAES_pMFM_DL_example.sh")
+
+    def test_cmaes_hopf_dl(self):
+        self._ensure_staged("pretrained_models")
+        self._run_group_example("CBIG_DELSSOME_CMAES_Hopf_DL_example.sh")
 
     def test_predictor_train(self):
         self._ensure_staged("data")

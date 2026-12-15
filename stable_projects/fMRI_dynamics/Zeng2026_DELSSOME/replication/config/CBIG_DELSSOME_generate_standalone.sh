@@ -28,3 +28,4 @@ rm -r Standalone_Zeng2026_DELSSOME/stable_projects/fMRI_dynamics/Kong2021_pMFM
 rm -r Standalone_Zeng2026_DELSSOME/stable_projects/fMRI_dynamics/Liegeois2017_Surrogates
 rm -r Standalone_Zeng2026_DELSSOME/stable_projects/fMRI_dynamics/Wang2018_MFMem
 rm -r Standalone_Zeng2026_DELSSOME/stable_projects/fMRI_dynamics/Zhang2024_pFIC
+rm -r Standalone_Zeng2026_DELSSOME/stable_projects/fMRI_dynamics/Zhang2026_EIAD

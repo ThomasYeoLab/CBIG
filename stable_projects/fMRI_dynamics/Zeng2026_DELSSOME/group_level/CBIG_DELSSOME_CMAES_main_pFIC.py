@@ -23,7 +23,8 @@ def optimize_body(mode,
                   train_mode,
                   next_epoch=0,
                   seed=None,
-                  val_by_dl=False):
+                  val_by_dl=False,
+                  device='cpu'):
     """There are four modes in this function:
     1. train: train pFIC model
     2. validation: validate pFIC model
@@ -44,6 +45,7 @@ def optimize_body(mode,
         val_by_dl (bool, optional): whether to validate by deep learning. Default to False.
             If True, it will use the validation loss from deep learning to select the best parameters.
             If False, it will use the validation loss from Euler method to select the best parameters.
+        device (str or torch.device, optional): the device to run on. Default to 'cpu'.
     """
 
     if not os.path.exists(config_path):
@@ -66,14 +68,15 @@ def optimize_body(mode,
     config = configparser.ConfigParser()
     config.read(config_path)
 
-    # Read inputs
-    myelin = convert_csv_to_tensor(input_dir, 'myelin.csv')
-    rsfc_gradient = convert_csv_to_tensor(input_dir, 'rsfc_gradient.csv')
-    sc_mat = convert_csv_to_tensor(input_dir, f'SC_{mode}.csv')
+    # Read inputs. They are moved onto the chosen device once, here; everything
+    # downstream (the simulators, the cost predictor, CMA-ES) follows them.
+    myelin = convert_csv_to_tensor(input_dir, 'myelin.csv').to(device)
+    rsfc_gradient = convert_csv_to_tensor(input_dir, 'rsfc_gradient.csv').to(device)
+    sc_mat = convert_csv_to_tensor(input_dir, f'SC_{mode}.csv').to(device)
     sc_euler = sc_mat / torch.max(sc_mat) * 0.02
     if mode in ['train', 'validation', 'test']:
-        fc_emp = convert_csv_to_tensor(input_dir, f'FC_{mode}.csv')
-        fcd_cdf_emp = convert_mat_to_tensor(input_dir, f'FCD_CDF_{mode}.mat', 'FCD_CDF')
+        fc_emp = convert_csv_to_tensor(input_dir, f'FC_{mode}.csv').to(device)
+        fcd_cdf_emp = convert_mat_to_tensor(input_dir, f'FCD_CDF_{mode}.mat', 'FCD_CDF').to(device)
         fcd_cdf_emp = fcd_cdf_emp / fcd_cdf_emp[-1, 0]
 
     if mode == 'train':
@@ -90,33 +93,34 @@ def optimize_body(mode,
                                     euler_epoch_range=euler_epoch_range,
                                     trials=trials,
                                     next_epoch=next_epoch,
-                                    seed=seed)
+                                    seed=seed,
+                                    device=device)
         return state
 
     elif mode == 'validation':
         save_param_dir = os.path.join(output_dir, f'train/seed{seed_nbr}')
         val_dir = os.path.join(output_dir, f'validation/seed{seed_nbr}')
-        mfm_validator = pFIC_Validator(config, save_param_dir, val_dir, val_by_dl=val_by_dl)
+        mfm_validator = pFIC_Validator(config, save_param_dir, val_dir, val_by_dl=val_by_dl, device=device)
         mfm_validator.val_best_parameters_all_epochs(sc_euler, fc_emp, fcd_cdf_emp, num_epochs, seed=seed)
 
     elif mode == 'test':
         val_dirs = [os.path.join(output_dir, f'validation/seed{i}') for i in range(seed_nbr, seed_nbr + 1)]
         test_dir = os.path.join(output_dir, f'test/seed{seed_nbr}')
-        mfm_tester = pFIC_Tester(config, val_dirs, test_dir, trained_epochs=num_epochs)
+        mfm_tester = pFIC_Tester(config, val_dirs, test_dir, trained_epochs=num_epochs, device=device)
         mfm_tester.test(sc_euler, fc_emp, fcd_cdf_emp, seed=seed)
 
     elif mode == 'EI':
         # select and save the parameter with best validation loss
         val_dirs = [os.path.join(output_dir, f'validation/seed{i}') for i in np.arange(1, seed_nbr + 1)]
         val_best_dir = os.path.join(output_dir, f'val_best/seed{seed_nbr}')
-        mfm_tester = pFIC_Tester(config, val_dirs, val_best_dir, trained_epochs=num_epochs)
+        mfm_tester = pFIC_Tester(config, val_dirs, val_best_dir, trained_epochs=num_epochs, device=device)
         mfm_tester.select_best_from_val()
 
         # Extract the best parameter
         param_path = os.path.join(val_best_dir, 'val_results.pth')
         if not os.path.exists(param_path):
             raise Exception("This group doesn't have validation results.")
-        best_parameter = torch.load(param_path)['parameter']
+        best_parameter = torch.load(param_path, map_location=device)['parameter']
 
         # Compute and save E/I raio
         EI_save_dir = os.path.join(output_dir, 'EI_ratio')
@@ -130,7 +134,7 @@ def optimize_body(mode,
     return 0
 
 
-def optimize_with_args(args, seed_nbr, mode=None):
+def optimize_with_args(args, seed_nbr, device, mode=None):
     if mode is None:
         mode = args.mode
     state = optimize_body(mode=mode,
@@ -143,11 +147,12 @@ def optimize_with_args(args, seed_nbr, mode=None):
                           train_mode=args.train_mode,
                           next_epoch=args.next_epoch,
                           seed=args.seed[seed_nbr - args.start_seed_nbr] if args.seed is not None else None,
-                          val_by_dl=args.val_by_dl)
+                          val_by_dl=args.val_by_dl,
+                          device=device)
     return state
 
 
-def optimize_main(args):
+def optimize_main(args, device='cpu'):
     if args.seed is not None:
         assert args.n_seed == len(args.seed)
         # If you specify seed, you need to specify all seeds
@@ -157,20 +162,20 @@ def optimize_main(args):
     for seed_nbr in range(args.start_seed_nbr, last_seed + 1):
 
         if args.mode in ['train', 'validation', 'test', 'EI']:
-            optimize_with_args(args, seed_nbr)
+            optimize_with_args(args, seed_nbr, device)
         elif args.mode == 'train_val_test' or args.mode == 'train_val_EI':
             # Each seed is trained independently; validation selects the best checkpoint;
             # test/EI applies the best checkpoint and saves final metrics.
-            state_train = optimize_with_args(args, seed_nbr, mode='train')
+            state_train = optimize_with_args(args, seed_nbr, device, mode='train')
             if state_train == 0:
-                optimize_with_args(args, seed_nbr, mode='validation')
+                optimize_with_args(args, seed_nbr, device, mode='validation')
                 if args.mode == 'train_val_test':
-                    optimize_with_args(args, seed_nbr, mode='test')
+                    optimize_with_args(args, seed_nbr, device, mode='test')
             else:
                 print(f"Training failed for seed {seed_nbr}.")
 
     if args.mode == 'train_val_EI':
-        optimize_with_args(args, last_seed, mode='EI')
+        optimize_with_args(args, last_seed, device, mode='EI')
 
 
 if __name__ == "__main__":
@@ -220,8 +225,10 @@ if __name__ == "__main__":
         '--GPU_index',
         type=int,
         default=-1,
-        help=('The index of GPU used for training. If no GPU is found, the code will automatically run on CPU.'
-              'disabled currently.'))
+        help=('Which device to run on: -1 (the default) runs on CPU, n runs on cuda:n. '
+              'If no GPU is visible, the code falls back to CPU with a message. '
+              'A GPU run draws different random numbers from a CPU run, '
+              'so it will not match the CPU reference outputs.'))
     parser.add_argument(
         '--seed',
         type=int,
@@ -237,5 +244,5 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    set_torch_default(-1)
-    optimize_main(args)
+    device = set_torch_default(args.GPU_index)
+    optimize_main(args, device)

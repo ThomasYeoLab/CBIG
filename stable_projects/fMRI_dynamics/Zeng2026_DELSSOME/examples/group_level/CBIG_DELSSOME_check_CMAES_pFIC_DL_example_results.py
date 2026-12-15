@@ -6,8 +6,8 @@ https://github.com/ThomasYeoLab/CBIG/blob/master/LICENSE.md
 import torch
 
 if __name__ == "__main__":
-    reference_output_path = './reference_output/dl/test/seed1/test_results.pth'
-    output_path = './output/dl/test/seed1/test_results.pth'
+    reference_output_path = './reference_output/pfic_dl/test/seed1/test_results.pth'
+    output_path = './output/pfic_dl/test/seed1/test_results.pth'
     reference_output = torch.load(reference_output_path, weights_only=False)
     output = torch.load(output_path, weights_only=False)
 

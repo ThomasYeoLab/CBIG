@@ -5,10 +5,8 @@
 Functional connectivity (FC) and FC-dynamics (FCD) utilities, plus the FC/FCD
 cost components used by the DELSSOME framework.
 
-Only the functions actually exercised by the individual-level pipeline are
-included. ComBat / ComBatLS harmonisation is not part of this release, which
-works directly with raw per-subject FC and FCD CDFs (harmonisation happens
-inside the GAMLSS fit instead; see Section 2.7 of the paper).
+The individual-level pipeline uses per-subject FC and FCD CDFs. The GAMLSS
+fit accounts for site and scanner effects.
 """
 
 import torch
@@ -73,41 +71,6 @@ def vectorize_fc(fc_mat):
         mask = create_fc_mask(N)
         return fc_mat[:, mask]
     raise ValueError(f"FC matrix must be 2D or 3D, got {fc_mat.ndim}D")
-
-
-def devectorize_fc(fc_vec, N):
-    """Inverse of :func:`vectorize_fc` — rebuild a symmetric FC matrix."""
-    set_torch_default()
-    if not isinstance(fc_vec, torch.Tensor):
-        fc_vec = torch.tensor(fc_vec)
-
-    expected_vec_len = N * (N - 1) // 2
-    if fc_vec.ndim == 1:
-        if fc_vec.shape[0] != expected_vec_len:
-            raise ValueError(
-                f"Vector length {fc_vec.shape[0]} doesn't match {expected_vec_len} for N={N}"
-            )
-        fc_mat = torch.zeros(N, N)
-        mask = create_fc_mask(N)
-        fc_mat[mask] = fc_vec
-        fc_mat = fc_mat + fc_mat.T
-        fc_mat.fill_diagonal_(1.0)
-        return fc_mat
-
-    if fc_vec.ndim == 2:
-        M = fc_vec.shape[0]
-        if fc_vec.shape[1] != expected_vec_len:
-            raise ValueError(
-                f"Vector length {fc_vec.shape[1]} doesn't match {expected_vec_len} for N={N}"
-            )
-        fc_mat = torch.zeros(M, N, N)
-        mask = create_fc_mask(N)
-        fc_mat[:, mask] = fc_vec
-        fc_mat = fc_mat + fc_mat.transpose(-2, -1)
-        for i in range(N):
-            fc_mat[:, i, i] = 1.0
-        return fc_mat
-    raise ValueError(f"FC vector must be 1D or 2D, got {fc_vec.ndim}D")
 
 
 # --------------------------------------------------------------------------- #
@@ -210,15 +173,6 @@ def fcd_hist_to_cdf(fcd_hist, normalize=True):
         else:
             fcd_cdf = fcd_cdf / fcd_cdf[-1:, :]
     return fcd_cdf
-
-
-def get_fcd_max_count(TR, scan_length):
-    """Number of distinct sliding-window pairs at the standard 60-s window."""
-    num_time_points = round(scan_length / TR)
-    window_size = round(60 / TR)
-    num_windows = num_time_points - window_size + 1
-    max_count = num_windows * (num_windows - 1) // 2
-    return max_count
 
 
 # --------------------------------------------------------------------------- #

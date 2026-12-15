@@ -85,7 +85,7 @@ class FCEmbedder(nn.Module):
         # fc: [B, R, R]
         B, R, _ = fc.shape
         # extract upper triangle indices
-        triu_indices = torch.triu_indices(R, R, offset=1)
+        triu_indices = torch.triu_indices(R, R, offset=1, device=fc.device)
         x = fc[:, triu_indices[0], triu_indices[1]]  # [B, n_ut]
         x = self.mlp(x)  # [B, d]
         x = self.norm(x)

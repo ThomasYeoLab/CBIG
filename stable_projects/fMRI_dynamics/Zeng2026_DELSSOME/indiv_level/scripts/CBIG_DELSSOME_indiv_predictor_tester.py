@@ -14,12 +14,14 @@ Example::
     python -m scripts.CBIG_DELSSOME_indiv_predictor_tester \\
         --ckpt-path <run_dir>/lightning_logs/version_0/checkpoints/last.ckpt \\
         --model-type pfic-indiv-pred-multimodal \\
+        --ds-names MYSTUDY \\
         --n-sample-per-phase train2_val2_test2
 """
 
 import argparse
 import os
 from DELSSOME_indiv.CBIG_dl_train_utils import (
+    PREDICTOR_MODEL_TYPE,
     test,
     get_n_sample_per_phase,
     config_gpu,
@@ -35,7 +37,7 @@ def build_parser():
         required=True,
         help="Path to a Lightning .ckpt produced by "
         "CBIG_DELSSOME_indiv_predictor_trainer.py.")
-    p.add_argument("--model-type", default="pfic-indiv-pred-multimodal")
+    p.add_argument("--model-type", choices=[PREDICTOR_MODEL_TYPE], default=PREDICTOR_MODEL_TYPE)
     p.add_argument("--trial", type=int, default=1)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--batch-size", type=int, default=2048)
@@ -43,8 +45,9 @@ def build_parser():
     p.add_argument("--n-sample-per-phase", default="train40_val20_test20")
     p.add_argument("--ds-names",
                    nargs="+",
-                   default=None,
-                   help="Datasets to evaluate on. Defaults to ALL_TRAIN_DS.")
+                   required=True,
+                   help="Datasets to evaluate on: folder names under DELSSOME_DATA_DIR "
+                   "and DELSSOME_LOG_DIR.")
     p.add_argument("--enable-progress-bar", action="store_true")
     return p
 
